@@ -1,9 +1,13 @@
 <!-- Release notes source of truth (used by .github/workflows/release.yml).
      Update the version heading + "What's new" section for each release. -->
 
-# AZUL v1.3.1
+# AZUL v1.3.2
 
 AZUL is a Windows malware scanner powered by live [abuse.ch](https://hunting.abuse.ch/api/) threat intelligence (ThreatFox, MalwareBazaar, URLhaus, plus the Hunting false-positive list) — this release is the current, cumulative build.
+
+## 🧹 What's new in v1.3.2
+
+- **Repository reorganization** — all source now lives in the top-level `azul/` folder (mirroring the KYRO repo layout); the repo root contains only `README.md`, `LICENSE`, and `.github/`. No functional changes
 
 ## 🔧 What's new in v1.3.1
 

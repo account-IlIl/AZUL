@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="icon.png" alt="AZUL logo — metallic blue A shield" width="180">
+  <img src="azul/icon.png" alt="AZUL logo — metallic blue A shield" width="180">
 </p>
 
 # AZUL — abuse.ch threat-intelligence malware scanner
@@ -46,8 +46,9 @@ Malware **samples are never downloaded** — only metadata/hashes.
 ## Quick start
 
 ```powershell
-# 1. install (optional deps psutil+certifi; AZUL still runs without them)
-pip install -e .
+# 1. install from the azul/ source folder (optional deps psutil+certifi;
+#    AZUL still runs without them)
+pip install -e ./azul
 
 # 2. configure your free Auth-Key (https://auth.abuse.ch/) — pick ONE:
 $env:ABUSECH_API_KEY = "<your-key>"          # this session (PowerShell)
@@ -75,6 +76,7 @@ and uninstalling leaves that folder intact.
 No install? Everything also works uninstalled:
 
 ```powershell
+cd azul
 python -m azul scan ~/Downloads
 python azul.py gui
 ```
@@ -152,48 +154,52 @@ setup panel for the light theme).
 ## Development
 
 ```powershell
-python -m unittest discover -s tests   # 13 offline tests, no key needed
+cd azul
+python -m unittest discover -s tests   # 55 offline tests, no key needed
 ```
 
 Stdlib-only core; `psutil` (process/connection enumeration) and `certifi`
 (CA bundle — stock Windows Python often lacks a usable CA path) are the
 only core dependencies, with fallbacks when absent. Install the optional
-YARA engine with `pip install -e ".[engines]"`, tray mode with
-`pip install -e ".[tray]"`, Windows service with `pip install -e ".[service]"`,
+YARA engine with `pip install -e "./azul[engines]"`, tray mode with
+`pip install -e "./azul[tray]"`, Windows service with `pip install -e "./azul[service]"`,
 and ClamAV works from any `clamscan` on PATH (`azul scan --clamav`).
 Heuristic detections (unsigned executables, persistence leads, YARA/ClamAV,
 fuzzy imphash/TLSH variants) are clearly labelled as such — they are leads
 to verify, not IoC verdicts. TLSH hashing needs the native `tlsh` library
-(`pip install -e ".[fuzzy]"`; its wheel is empty on some Windows setups, in
+(`pip install -e "./azul[fuzzy]"`; its wheel is empty on some Windows setups, in
 which case exact-hash and imphash paths still work).
 
 ## Layout
 
 ```
-azul/
-  abusech.py   client: ThreatFox / MalwareBazaar / URLhaus / Hunting fplist
-  config.py    Auth-Key resolution (env → .env → config.json), masking
-  feed.py      refresh orchestration + JSON import
-  store.py     SQLite IoC store, FP list, file-hash cache, scan history, trends/stats
-  scanner.py   file hashing (parallel), process/network enumeration, content scan,
-               persistence + unsigned-exe heuristics, quarantine, process termination
-  heuristics.py  target extraction, user-writable checks, Authenticode batch,
-                 masquerade/interpreter-abuse heuristics (pure logic)
-  persistence.py autostart enumeration: Run keys, Startup, tasks, services (Win);
-                 .desktop/systemd user units (Linux); LaunchAgents (macOS)
-  engines.py   optional YARA (yara-python, rules in azul/rules/) + ClamAV bridge
-  watcher.py   real-time watching: ReadDirectoryChangesW (Win) / inotify (Linux)
-               with debounce + polling fallback (macOS/other)
-  peimports.py stdlib PE import parser → imphash (pefile-compatible incl.
-               ordinal resolution; prefers real pefile when installed)
-  fuzzy.py     TLSH compute/distance (optional native lib) + confidence policy
-  daemon.py    detached monitor process management (PID file, log)
-  tray.py      systray UI (optional pystray/Pillow); service.py Windows SCM service (optional pywin32)
-  severity.py  score → low/medium/high + impact/remediation text
-  report.py    JSON/text/HTML reports + trend-based security suggestions
-  monitor.py   polling watcher (dirs, processes, network, persistence, feed cadence)
-  cli.py  ui.py
-tests/test_azul.py        (.github/workflows/tests.yml runs them on Win/Linux)
+azul/                        <- source folder (repo root: README.md, LICENSE, .github/ only)
+  azul/                      <- python package
+    abusech.py   client: ThreatFox / MalwareBazaar / URLhaus / Hunting fplist
+    config.py    Auth-Key resolution (env → .env → config.json), masking
+    feed.py      refresh orchestration + JSON import
+    store.py     SQLite IoC store, FP list, file-hash cache, scan history, trends/stats
+    scanner.py   file hashing (parallel), process/network enumeration, content scan,
+                 persistence + unsigned-exe heuristics, quarantine, process termination
+    heuristics.py  target extraction, user-writable checks, Authenticode batch,
+                   masquerade/interpreter-abuse heuristics (pure logic)
+    persistence.py autostart enumeration: Run keys, Startup, tasks, services (Win);
+                   .desktop/systemd user units (Linux); LaunchAgents (macOS)
+    engines.py   optional YARA (yara-python, rules in azul/rules/) + ClamAV bridge
+    watcher.py   real-time watching: ReadDirectoryChangesW (Win) / inotify (Linux)
+                 with debounce + polling fallback (macOS/other)
+    peimports.py stdlib PE import parser → imphash (pefile-compatible incl.
+                 ordinal resolution; prefers real pefile when installed)
+    fuzzy.py     TLSH compute/distance (optional native lib) + confidence policy
+    daemon.py    detached monitor process management (PID file, log)
+    tray.py      systray UI (optional pystray/Pillow); service.py Windows SCM service (optional pywin32)
+    severity.py  score → low/medium/high + impact/remediation text
+    report.py    JSON/text/HTML reports + trend-based security suggestions
+    monitor.py   realtime watcher + cadence loops (dirs, processes, network, persistence, feed)
+    cli.py  ui.py  runtime.py  notify.py  updater.py  autostart.py  single_instance.py
+  tests/test_azul.py       (.github/workflows/tests.yml runs them on Win/Linux)
+  packaging/               PyInstaller spec, Inno script, entry shim, icons, release notes
+  pyproject.toml  requirements.txt  azul.py  "AZUL GUI.bat"  icon.png  .env.example
 ```
 
 MIT licensed. Not affiliated with abuse.ch / Spamhaus.

@@ -28,6 +28,7 @@ def logo_candidates() -> list:
     bundle (_MEIPASS), cwd, or the user data dir."""
     import sys as _sys
     cands = [Path(__file__).resolve().parent.parent / "icon.png",
+             Path(__file__).resolve().parent.parent.parent / "icon.png",
              Path.cwd() / "icon.png",
              Path.home() / ".azul" / "icon.png"]
     meipass = getattr(_sys, "_MEIPASS", None)
