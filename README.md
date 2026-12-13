@@ -71,7 +71,9 @@ console window); for terminal use, `AZUL-CLI.exe` is the console build
 python/pythonw pairing as CPython. The build is
 not code-signed, so SmartScreen may warn: *More info → Run anyway*.
 Your data/feeds live in `%USERPROFILE%\.azul` regardless of install method,
-and uninstalling leaves that folder intact.
+and uninstalling leaves that folder intact. **v1.3.8 is the current
+release**; older builds are kept on the Releases page as archived
+pre-releases if you ever need one.
 
 No install? Everything also works uninstalled:
 
