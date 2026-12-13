@@ -100,6 +100,20 @@ def start_daemon(paths, data_dir=None, extra_args=None) -> tuple[int, Path]:
     return proc.pid, log
 
 
+def _pid_looks_like_azul_monitor(pid: int):
+    """True/False when psutil can positively identify the process, else None.
+    Guards against killing a recycled PID from a stale PID file."""
+    try:
+        import psutil
+        proc = psutil.Process(pid)
+        cmd = proc.cmdline() or []
+        if any(tok == "monitor" for tok in cmd):
+            return True
+        return proc.name().lower().startswith("azul")
+    except Exception:
+        return None
+
+
 def stop_daemon(data_dir=None) -> tuple[bool, str]:
     running, pid = daemon_status(data_dir)
     if not pid:
@@ -107,6 +121,10 @@ def stop_daemon(data_dir=None) -> tuple[bool, str]:
     if not running:
         clear_pid(data_dir)
         return False, f"daemon pid {pid} is not running (stale PID file cleared)"
+    if _pid_looks_like_azul_monitor(pid) is False:
+        clear_pid(data_dir)
+        return False, (f"pid {pid} no longer looks like an AZUL monitor "
+                       f"(PID likely reused) — refusing to terminate; stale PID file cleared")
     from .scanner import terminate_process
     ok, msg = terminate_process(pid)
     if ok:

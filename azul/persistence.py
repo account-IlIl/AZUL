@@ -180,6 +180,30 @@ def enumerate_macos() -> list:
     return entries
 
 
+def resolve_lnk_targets(paths: list) -> dict:
+    """Resolve .lnk shortcuts to (target, arguments) via WScript.Shell (one
+    batch PowerShell call). Returns {lnk_path: (target, arguments)}."""
+    if sys.platform != "win32" or not paths:
+        return {}
+    script = (
+        "$ws = New-Object -ComObject WScript.Shell; $input | ForEach-Object { "
+        "$p = $_.Trim(); if ($p) { try { $s = $ws.CreateShortcut($p); "
+        "Write-Output ($p + [char]9 + $s.TargetPath + [char]9 + $s.Arguments) } catch {} } }"
+    )
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", script],
+                           input="\n".join(str(p) for p in paths),
+                           capture_output=True, text=True, timeout=60, **no_window_kwargs())
+    except Exception:
+        return {}
+    out = {}
+    for line in (r.stdout or "").splitlines():
+        parts = line.split("\t", 2)
+        if len(parts) == 3 and parts[1]:
+            out[parts[0].strip()] = (parts[1].strip(), parts[2].strip())
+    return out
+
+
 def enumerate_persistence() -> list:
     if sys.platform.startswith("win"):
         return enumerate_windows()

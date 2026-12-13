@@ -36,13 +36,48 @@ def is_frozen() -> bool:
 
 
 def wants_cli(argv: list) -> bool:
-    """True when argv looks like a CLI invocation (vs bare GUI launch)."""
-    args = [a for a in (argv or []) if a]
-    if not args:
+    """True when argv looks like a CLI invocation (vs bare GUI launch).
+    `--background` (start minimized to tray) and the global flags
+    (--data-dir/--api-key/--insecure-ssl) do not by themselves imply CLI:
+    `AZUL.exe --data-dir X gui` and `AZUL.exe --background` are GUI launches.
+    """
+    args = [a for a in (argv or []) if a and a != "--background"]
+    rest: list[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("--data-dir", "--api-key"):
+            i += 2
+            continue
+        if a == "--insecure-ssl":
+            i += 1
+            continue
+        rest.append(a)
+        i += 1
+    if not rest:
         return False
-    if args == ["gui"]:
+    if rest == ["gui"]:
         return False
     return True
+
+
+def gui_command(*args) -> list:
+    """Command to launch the GUI (windowed where possible).
+
+    Frozen: the AZUL.exe sibling (windowed). Source on Windows: pythonw.exe
+    when available so no console window appears; elsewhere python -m azul.
+    """
+    if is_frozen():
+        from pathlib import Path
+        cand = Path(sys.executable).resolve().parent / "AZUL.exe"
+        exe = str(cand) if cand.exists() else sys.executable
+        return [exe, *[str(a) for a in args]]
+    if sys.platform.startswith("win"):
+        from pathlib import Path
+        pyw = Path(sys.executable).with_name("pythonw.exe")
+        exe = str(pyw) if pyw.exists() else sys.executable
+        return [exe, "-m", "azul", *[str(a) for a in args]]
+    return [sys.executable, "-m", "azul", *[str(a) for a in args]]
 
 
 def self_command(*args) -> list:

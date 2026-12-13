@@ -625,11 +625,15 @@ class TestRuntimeDispatch(unittest.TestCase):
         from azul.runtime import wants_cli
         self.assertFalse(wants_cli([]))
         self.assertFalse(wants_cli(["gui"]))
+        self.assertFalse(wants_cli(["--background"]))
+        self.assertFalse(wants_cli(["--data-dir", "D:\\x", "gui"]))
+        self.assertFalse(wants_cli(["--background", "--data-dir", "D:\\x", "gui"]))
         self.assertTrue(wants_cli(["scan", "C:\\x"]))
         self.assertTrue(wants_cli(["--version"]))
         self.assertTrue(wants_cli(["--help"]))
         self.assertTrue(wants_cli(["monitor"]))
         self.assertTrue(wants_cli(["--data-dir", "D:\\x", "feed"]))
+        self.assertTrue(wants_cli(["--background", "--data-dir", "D:\\x", "monitor"]))
 
     def test_self_command_unfrozen(self):
         from azul.runtime import self_command
@@ -736,9 +740,9 @@ class TestUpdater(unittest.TestCase):
         from azul import updater
         calls = {"n": 0}
 
-        def fake_fetch():
+        def fake_fetch(etag=None):
             calls["n"] += 1
-            return self._release("v9.9.9")
+            return self._release("v9.9.9"), 'W/"abc"'
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
             info, latest, err = updater.check_for_update("1.0.0", Path(d), _fetch=fake_fetch)
@@ -760,15 +764,32 @@ class TestUpdater(unittest.TestCase):
         from azul import updater
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
             info, latest, err = updater.check_for_update(
-                "2.0.0", Path(d), _fetch=lambda: self._release("v1.0.0"))
+                "2.0.0", Path(d), _fetch=lambda etag=None: (self._release("v1.0.0"), None))
             self.assertIsNone(info)
             self.assertEqual(latest, "1.0.0")
             self.assertIsNone(err)
 
-            def boom():
+            def boom(etag=None):
                 raise OSError("network unreachable")
             _i, _l, err2 = updater.check_for_update("1.0.0", Path(d), force=True, _fetch=boom)
             self.assertIn("network unreachable", err2)
+
+    def test_etag_304_reuses_cache(self):
+        from azul import updater
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            info, _l, _e = updater.check_for_update(
+                "1.0.0", Path(d), force=True,
+                _fetch=lambda etag=None: (self._release("v9.9.9"), 'W/"xyz"'))
+            self.assertEqual(info.version, "9.9.9")
+
+            def not_modified(etag=None):
+                assert etag == 'W/"xyz"', etag
+                return None, etag
+            info2, latest2, err2 = updater.check_for_update(
+                "1.0.0", Path(d), force=True, _fetch=not_modified)
+            self.assertIsNone(err2)
+            self.assertEqual(info2.version, "9.9.9")
+            self.assertEqual(latest2, "9.9.9")
 
     def test_parse_sums(self):
         from azul.updater import parse_sums
@@ -829,6 +850,42 @@ class TestNoWindowKwargs(unittest.TestCase):
             self.assertEqual(kw, {})
 
 
+class TestSingleInstanceAndAutostart(unittest.TestCase):
+    def test_lock_exclusion_and_activation(self):
+        from azul.single_instance import SingleInstance
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            a = SingleInstance(Path(d))
+            b = SingleInstance(Path(d))
+            self.assertTrue(a.acquire())
+            try:
+                self.assertFalse(b.acquire())
+                b.request_activation()
+                self.assertTrue(a.activation_requested())
+                self.assertFalse(a.activation_requested())  # consumed
+            finally:
+                a.release()
+            self.assertTrue(b.acquire())
+            b.release()
+
+    def test_autostart_command_shape(self):
+        from azul.autostart import command_for
+        plain = command_for(False)
+        minimized = command_for(True)
+        self.assertIn("gui", plain)
+        self.assertIn("--background", minimized)
+        self.assertTrue(all(isinstance(x, str) for x in minimized))
+
+    def test_autostart_registry_roundtrip_windows_only(self):
+        if not sys.platform.startswith("win"):
+            self.skipTest("Windows-only registry autostart")
+        from azul import autostart
+        try:
+            autostart.set_enabled(True, start_minimized=True)
+            self.assertTrue(autostart.is_enabled())
+        finally:
+            autostart.set_enabled(False)
+
+
 class TestGuiTheme(unittest.TestCase):
     def test_dark_by_default_and_toggle(self):
         try:
@@ -867,9 +924,11 @@ class TestGuiTheme(unittest.TestCase):
                 self.assertTrue(hasattr(app, "opt_rt"))
                 self.assertTrue(hasattr(app, "opt_deep"))
                 self.assertTrue(hasattr(app, "opt_update"))
+                self.assertTrue(hasattr(app, "opt_startmin"))
+                self.assertTrue(hasattr(app, "opt_autostart"))
                 app._refresh_history()
             finally:
-                app._on_close()
+                app._final_close()
 
 
 if __name__ == "__main__":

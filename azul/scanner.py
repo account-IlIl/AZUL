@@ -174,6 +174,19 @@ class Scanner:
         self.store.cache_put(str(path), st.st_size, st.st_mtime_ns, hashes)
         return hashes, self._check_hashes("file_hash", hashes, str(path), path=path), False
 
+    def _hash_cached(self, path: Path) -> dict:
+        """Hashes for a file, reusing the (size, mtime) cache when fresh.
+
+        Used by process/persistence scans which re-examine the same
+        executables every cycle — without this they re-read GBs from disk."""
+        st = path.stat()
+        cached = self.store.cache_get(str(path), st.st_size, st.st_mtime_ns)
+        if cached:
+            return cached
+        hashes = hash_file(path, cancel=self.cancel)
+        self.store.cache_put(str(path), st.st_size, st.st_mtime_ns, hashes)
+        return hashes
+
     def _scan_content(self, path: Path, max_bytes: int = 1024 * 1024) -> list:
         threats = []
         try:
@@ -431,16 +444,37 @@ class Scanner:
                     pe_candidates.append(Path(t))
         statuses = authenticode_statuses([str(p) for p in pe_candidates]) if self.heuristics else {}
         home = str(Path.home())
+        # Resolve .lnk shortcuts (Startup folders are full of them) to their
+        # real targets so hash/heuristic checks examine the launched binary.
+        lnk_map: dict = {}
+        lnk_paths = [expand_vars(e.target or "") for e in entries
+                     if (e.target or "").lower().endswith(".lnk")]
+        lnk_paths = [p for p in dict.fromkeys(lnk_paths) if p]
+        if lnk_paths:
+            try:
+                from .persistence import resolve_lnk_targets
+                lnk_map = resolve_lnk_targets(lnk_paths)
+            except Exception:
+                lnk_map = {}
         for e in entries:
             if self.cancel.is_set() or len(threats) >= 100:
                 break
             target_exp = expand_vars(e.target or "")
             tpath = Path(target_exp) if target_exp else None
+            eff_command = e.command
+            resolved_lnk = None
+            if target_exp in lnk_map:
+                tgt, args = lnk_map[target_exp]
+                if tgt:
+                    resolved_lnk = (tgt, args)
+                    target_exp = tgt
+                    tpath = Path(tgt)
+                    eff_command = f'"{tgt}" {args}'.strip()
             hashes = None
             ioc_threats = []
             if tpath is not None and tpath.is_file():
                 try:
-                    hashes = hash_file(tpath, cancel=self.cancel)
+                    hashes = self._hash_cached(tpath)
                 except (OSError, InterruptedError):
                     hashes = None
                 if hashes:
@@ -453,9 +487,11 @@ class Scanner:
             writable = is_user_writable_path(target_exp, home) if target_exp else False
             if not writable:
                 continue
-            indicator = f"{e.kind}:{e.name} -> {e.command}"
+            indicator = f"{e.kind}:{e.name} -> {eff_command}"
             base_notes = [f"Persistence location: {e.location}"]
-            reasons = script_abuse_reasons(target_exp, e.command)
+            if resolved_lnk:
+                base_notes.append(f"Shortcut resolves to: {eff_command}")
+            reasons = script_abuse_reasons(target_exp, eff_command)
             if reasons:
                 threats.append(self._heuristic_threat(
                     kind="persistence", title="Suspicious persistence entry (heuristic)",
@@ -763,7 +799,7 @@ class Scanner:
                 hashes = hashed_paths[exe]
             else:
                 try:
-                    hashes = hash_file(exe, cancel=self.cancel)
+                    hashes = self._hash_cached(Path(exe))
                 except (OSError, InterruptedError):
                     continue
                 hashed_paths[exe] = hashes

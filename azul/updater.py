@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -122,27 +123,40 @@ def _info_from_dict(d: dict) -> UpdateInfo | None:
                       assets=d.get("assets") or {})
 
 
-def _fetch_latest_json() -> dict:
+def _fetch_latest_json(etag: str | None = None):
+    """GET latest release. Returns (release_dict_or_None, etag).
+    None dict means 304 Not Modified (conditional request, not rate-counted)."""
     from .abusech import _ssl_context
-    req = urllib.request.Request(
-        LATEST_URL, headers={"User-Agent": USER_AGENT,
-                             "Accept": "application/vnd.github+json"})
-    with urllib.request.urlopen(req, timeout=20, context=_ssl_context()) as r:
-        return json.loads(r.read().decode("utf-8", "ignore"))
+    headers = {"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"}
+    if etag:
+        headers["If-None-Match"] = etag
+    req = urllib.request.Request(LATEST_URL, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=20, context=_ssl_context()) as r:
+            return json.loads(r.read().decode("utf-8", "ignore")), r.headers.get("ETag") or etag
+    except urllib.error.HTTPError as e:
+        if e.code == 304:
+            return None, etag
+        raise
 
 
 def check_for_update(current_version: str, data_dir, *, force: bool = False,
-                     min_interval_hours: float = 12.0, _fetch=None) -> tuple:
+                     min_interval_hours: float = 0.5, _fetch=None) -> tuple:
     """Returns (update_info_or_None, latest_version_or_None, error_or_None).
 
     update_info is set only when a newer, non-skipped release exists.
-    Results are cached in <data_dir>/update_state.json; a fresh network
-    check happens at most every `min_interval_hours` unless force=True.
+    Results are cached in <data_dir>/update_state.json. Within
+    `min_interval_hours` of the last check the cache is used directly;
+    otherwise a conditional (ETag) request revalidates cheaply — GitHub
+    returns 304 for unchanged releases, which does not count against the
+    API rate limit, so launch-time checks (force=True) stay lightweight
+    while never serving day-stale answers.
     """
     cur = parse_version(current_version)
     state = _load_state(data_dir)
     skipped = state.get("skipped_version")
     now = datetime.now(timezone.utc)
+    stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     last_checked = state.get("last_checked_at")
     fresh = False
     if last_checked:
@@ -152,19 +166,34 @@ def check_for_update(current_version: str, data_dir, *, force: bool = False,
         except ValueError:
             fresh = False
 
-    if fresh and not force:
+    def _from_cached():
         cached = _info_from_dict(state.get("latest_info") or {})
         latest = state.get("latest_version")
         if cached and is_newer(cached.version_tuple, cur) and cached.version != skipped:
             return cached, latest, None
         return None, latest, None
 
+    if fresh and not force:
+        return _from_cached()
+
+    etag = state.get("etag")
     try:
-        rel = (_fetch or _fetch_latest_json)()
+        result = (_fetch or _fetch_latest_json)(etag)
     except Exception as e:
         return None, state.get("latest_version"), str(e)
+    if isinstance(result, dict):  # injected fakes may return just the release
+        rel, new_etag = result, etag
+    else:
+        rel, new_etag = result
+    if rel is None:  # 304 Not Modified
+        state["last_checked_at"] = stamp
+        _save_state(data_dir, state)
+        return _from_cached()
+
     info = _info_from_release(rel or {})
-    state["last_checked_at"] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    state["last_checked_at"] = stamp
+    if new_etag:
+        state["etag"] = new_etag
     if info is None:
         _save_state(data_dir, state)
         return None, state.get("latest_version"), "unparseable release response"
@@ -252,6 +281,14 @@ def is_installed() -> bool:
     except Exception:
         pass
     return False
+
+
+def portable_targets(current_exe=None) -> dict:
+    """Absolute target paths for the two shipped exes, next to the running exe.
+    Keyed by asset name. (Using sys.executable directly would replace the
+    CLI binary with the GUI one when invoked via AZUL-CLI.exe.)"""
+    here = Path(current_exe or sys.executable).resolve().parent
+    return {"AZUL.exe": here / "AZUL.exe", "AZUL-CLI.exe": here / "AZUL-CLI.exe"}
 
 
 def launch_setup_installer(setup_path) -> bool:

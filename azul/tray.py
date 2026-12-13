@@ -121,13 +121,8 @@ class TrayApp:
 
     # -- menu actions ------------------------------------------------------
     def _open_gui(self, icon=None, item=None):
-        from .runtime import clean_frozen_env, is_frozen, self_command
-        cmd = self_command("--data-dir", str(self.data_dir), "gui")
-        if not is_frozen() and sys.platform.startswith("win"):
-            # source mode: prefer pythonw.exe so no console window flashes
-            pyw = Path(sys.executable).with_name("pythonw.exe")
-            if pyw.exists():
-                cmd[0] = str(pyw)
+        from .runtime import clean_frozen_env, gui_command
+        cmd = gui_command("--data-dir", str(self.data_dir), "gui")
         try:
             if sys.platform.startswith("win"):
                 subprocess.Popen(cmd, creationflags=0x00000200, env=clean_frozen_env())
@@ -222,5 +217,17 @@ def main(data_dir=None, api_key=None, paths=None) -> int:
     if not TRAY_AVAILABLE:
         print("Tray mode unavailable: install with  pip install 'azul-av[tray]'")
         return 1
-    TrayApp(data_dir=data_dir, api_key=api_key, paths=paths).run()
+    from .config import default_data_dir
+    from .single_instance import SingleInstance
+    single = SingleInstance(Path(data_dir) if data_dir else default_data_dir())
+    if not single.acquire():
+        print("AZUL is already running (GUI/tray instance found). Exiting.")
+        return 1
+    try:
+        TrayApp(data_dir=data_dir, api_key=api_key, paths=paths).run()
+    except Exception as e:
+        print(f"Tray failed to start: {e}")
+        return 1
+    finally:
+        single.release()
     return 0

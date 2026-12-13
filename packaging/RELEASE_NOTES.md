@@ -1,9 +1,17 @@
 <!-- Release notes source of truth (used by .github/workflows/release.yml).
      Update the version heading + "What's new" section for each release. -->
 
-# AZUL v1.2.1
+# AZUL v1.3.0
 
 AZUL is a Windows malware scanner powered by live [abuse.ch](https://hunting.abuse.ch/api/) threat intelligence (ThreatFox, MalwareBazaar, URLhaus, plus the Hunting false-positive list) — this release is the current, cumulative build.
+
+## 🆕 What's new in v1.3.0
+
+- **Start with Windows** — optional logon autostart (HKCU Run key, no admin needed), optionally **minimized straight to the tray**; both are toggles in the Threats tab and persist between launches
+- **Single-instance enforcement** — launching AZUL again while it's already running (including hidden in the tray) brings the existing window to the front instead of opening a duplicate
+- **Update checks you can trust** — launch checks now revalidate with GitHub via ETag every launch (304 responses are free), so a release published minutes ago is offered immediately instead of after a cache window
+- **Lower background usage** — process/persistence scans reuse the file-hash cache instead of re-reading executables every cycle; persistence checks run on a slower cadence; feed re-matching is scoped to watched folders
+- **Bug fixes** — portable self-update targets the correct binaries when invoked via `AZUL-CLI.exe`; daemon stop verifies the PID still belongs to AZUL before terminating; `.lnk` persistence shortcuts are resolved to their real targets before checking
 
 ## 🔧 What's new in v1.2.1
 

@@ -83,7 +83,16 @@ def main() -> int:
 
     _free_console()
     from azul.ui import main as gui_main
-    return gui_main()
+
+    def _flag_value(name):
+        for i, a in enumerate(argv):
+            if a == name and i + 1 < len(argv):
+                return argv[i + 1]
+        return None
+
+    return gui_main(data_dir=_flag_value("--data-dir"),
+                    api_key=_flag_value("--api-key"),
+                    start_minimized="--background" in argv)
 
 
 if __name__ == "__main__":

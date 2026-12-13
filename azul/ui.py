@@ -23,8 +23,10 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from . import __version__, engines, updater
+from . import autostart as _autostart
 from . import tray as tray_mod
 from .notify import Notifier
+from .single_instance import AlreadyRunningError, SingleInstance
 from .abusech import AbuseChClient
 from .config import db_path, mask_key, resolve_api_key, save_api_key
 from .feed import refresh_feed
@@ -54,11 +56,16 @@ SEV_COLORS = {k: v[0] for k, v in LIGHT_PALETTE["sev"].items()}  # backwards-com
 
 
 class AzulApp:
-    def __init__(self, root: tk.Tk, data_dir=None, api_key=None):
+    def __init__(self, root: tk.Tk, data_dir=None, api_key=None, start_minimized: bool = False):
         self.root = root
         self.data_dir = Path(data_dir) if data_dir else None
         from .config import default_data_dir
         self.data_dir = self.data_dir or default_data_dir()
+        self._start_minimized_param = bool(start_minimized)
+        self._single = SingleInstance(self.data_dir)
+        if not self._single.acquire():
+            raise AlreadyRunningError("AZUL GUI is already running")
+        self._prefs = self._load_prefs()
         self.store = IOCStore(db_path(self.data_dir))
         self.q: queue.Queue = queue.Queue()
         self.cancel = threading.Event()
@@ -69,6 +76,7 @@ class AzulApp:
         self._really_quit = False
         self._tray_icon = None
         self._tray_thread: threading.Thread | None = None
+        self._poll_tick = 0
         self.notifier = Notifier(log_cb=lambda m: self.q.put(("log", m)))
 
         root.title(f"AZUL v{__version__} — abuse.ch malware scanner")
@@ -77,8 +85,13 @@ class AzulApp:
         self._build()
         self._refresh_stats()
         self.root.after(120, self._poll_queue)
-        if self.opt_background.get():
-            self._start_tray_icon()
+        minimized = self._start_minimized_param or self._prefs.get("start_minimized", False)
+        tray_ok = self._start_tray_icon() if (self.opt_background.get() or minimized) else False
+        if minimized and tray_ok:
+            root.withdraw()
+            self._log("[startup] started minimized in the system tray")
+        elif minimized:
+            self._log("[startup] start-minimized requested but tray unavailable — window shown")
         self._update_dialog = None
         self._update_cancel = threading.Event()
         root.after(2500, self._check_updates_async)
@@ -332,6 +345,18 @@ class AzulApp:
         self.opt_update = tk.BooleanVar(value=True)
         ttk.Checkbutton(opt_row, text="check for updates", variable=self.opt_update).pack(side="left", padx=12)
 
+        opt_row2 = ttk.Frame(tab_threats)
+        opt_row2.pack(fill="x", pady=(2, 0))
+        self.opt_startmin = tk.BooleanVar(value=bool(self._prefs.get("start_minimized", False)))
+        self.opt_autostart = tk.BooleanVar(value=_autostart.is_enabled())
+        ttk.Checkbutton(opt_row2, text="start minimized to tray",
+                        variable=self.opt_startmin, command=self._on_startmin_toggle).pack(side="left")
+        auto_cb = ttk.Checkbutton(opt_row2, text="start with Windows",
+                                  variable=self.opt_autostart, command=self._on_autostart_toggle)
+        auto_cb.pack(side="left", padx=12)
+        if sys.platform != "win32":
+            auto_cb.state(["disabled"])
+
         ttk.Label(tab_threats, text="Selected threat — impact & remediation").pack(anchor="w", pady=(6, 0))
         self.detail = tk.Text(tab_threats, height=6, wrap="word", state="disabled",
                               font=("Segoe UI", 9))
@@ -365,6 +390,39 @@ class AzulApp:
 
         self._apply_theme()  # dark by default; also colours the tk widgets above
         self._refresh_history()
+
+    def _load_prefs(self) -> dict:
+        try:
+            return json.loads((self.data_dir / "startup_prefs.json").read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+
+    def _save_prefs(self):
+        prefs = {"start_minimized": bool(self.opt_startmin.get())}
+        self._prefs = prefs
+        try:
+            (self.data_dir / "startup_prefs.json").write_text(
+                json.dumps(prefs, indent=2), encoding="utf-8")
+        except OSError:
+            pass
+
+    def _on_startmin_toggle(self):
+        self._save_prefs()
+        if _autostart.is_enabled():
+            try:
+                _autostart.set_enabled(True, start_minimized=self.opt_startmin.get())
+            except Exception as e:
+                self._log(f"[startup] failed to update autostart entry: {e}")
+
+    def _on_autostart_toggle(self):
+        enabled = self.opt_autostart.get()
+        try:
+            _autostart.set_enabled(enabled, start_minimized=self.opt_startmin.get())
+            self._save_prefs()
+            self._log(f"[startup] start-with-Windows {'enabled' if enabled else 'disabled'}")
+        except Exception as e:
+            messagebox.showerror("AZUL", f"Could not update autostart entry:\n{e}")
+            self.opt_autostart.set(not enabled)
 
     def _default_paths(self):
         home = Path.home()
@@ -503,7 +561,7 @@ class AzulApp:
 
         self.monitor = Monitor(
             paths, self.store, self.scanner,
-            poll_interval=10, process_interval=60, feed_interval=3600,
+            poll_interval=10, process_interval=120, feed_interval=3600,
             content_scan=self.opt_content.get(),
             realtime=self.opt_rt.get(),
             feed_refresh_cb=feed_cb if self.opt_feed.get() else None,
@@ -793,6 +851,17 @@ class AzulApp:
                     messagebox.showerror("AZUL", str(payload))
         except queue.Empty:
             pass
+        # second-launch activation signal (checked ~1x/sec)
+        self._poll_tick = getattr(self, "_poll_tick", 0) + 1
+        if self._poll_tick % 8 == 0:
+            try:
+                if self._single.activation_requested():
+                    self.root.deiconify()
+                    self.root.lift()
+                    self.root.focus_force()
+                    self._log("[startup] activated by another launch")
+            except Exception:
+                pass
         try:
             if self.root.winfo_exists():
                 self.root.after(120, self._poll_queue)
@@ -853,7 +922,9 @@ class AzulApp:
 
         def work():
             try:
-                info, _latest, err = updater.check_for_update(__version__, self.data_dir)
+                # force=True: every launch revalidates via ETag (304 = free),
+                # so a release published minutes ago is still offered.
+                info, _latest, err = updater.check_for_update(__version__, self.data_dir, force=True)
             except Exception:
                 return
             if err:
@@ -995,11 +1066,12 @@ class AzulApp:
             ok = updater.launch_setup_installer(main_path)
             self._log(f"[update] installer launched: {ok}")
         else:
-            new_files = {Path(main_path): Path(sys.executable)}
+            targets = updater.portable_targets()
+            new_files = {Path(main_path): targets["AZUL.exe"]}
             if cli_path:
-                new_files[Path(cli_path)] = Path(sys.executable).with_name("AZUL-CLI.exe")
+                new_files[Path(cli_path)] = targets["AZUL-CLI.exe"]
             try:
-                updater.portable_replace(new_files, os.getpid(), Path(sys.executable))
+                updater.portable_replace(new_files, os.getpid(), targets["AZUL.exe"])
             except Exception as e:
                 self._log(f"[update] portable replace failed to stage: {e}")
             self._final_close()
@@ -1037,13 +1109,33 @@ class AzulApp:
             self.store.close()
         except Exception:
             pass
+        try:
+            self._single.release()
+        except Exception:
+            pass
         self.root.destroy()
 
 
-def main(data_dir=None, api_key=None) -> int:
+def main(data_dir=None, api_key=None, start_minimized: bool = False) -> int:
     root = tk.Tk()
     try:
-        app = AzulApp(root, data_dir=data_dir, api_key=api_key)
+        app = AzulApp(root, data_dir=data_dir, api_key=api_key,
+                      start_minimized=start_minimized)
+    except AlreadyRunningError:
+        from .config import default_data_dir as _default_data_dir
+        from .single_instance import request_activation_for
+        request_activation_for(Path(data_dir) if data_dir else _default_data_dir())
+        try:
+            root.withdraw()
+            messagebox.showinfo("AZUL", "AZUL is already running.\n"
+                                       "Its window has been brought to the front.")
+        except Exception:
+            pass
+        try:
+            root.destroy()
+        except Exception:
+            pass
+        return 0
     except tk.TclError as e:
         print(f"Cannot start GUI (no display?): {e}\nUse the CLI instead:  azul scan --help")
         return 1

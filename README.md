@@ -139,10 +139,13 @@ cover feed update, monitor on/off, report export, quarantine, **killing a
 malicious process** (identity-checked) and a **quarantine manager**
 (restore/purge). The **History tab** shows recorded scans and detections.
 Closing the window keeps AZUL running in the **system tray** by default
-(uncheck “keep running in tray when closed” to quit on close; tray menu:
+(uncheck “tray when closed” to quit on close; tray menu:
 open / toggle monitoring / scan now / quit), and detections raise **desktop
 notifications** (always for high severity, otherwise when the GUI isn't
 focused). `azul monitor` notifications can be disabled with `--no-notify`.
+Optional **start-with-Windows minimized-to-tray** autostart and
+**single-instance** enforcement (relaunching AZUL brings the existing
+window forward) are available in the Threats tab toggles.
 The interface uses a **dark theme by default** (toggle it off in the Scan
 setup panel for the light theme).
 

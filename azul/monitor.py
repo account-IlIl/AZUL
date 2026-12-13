@@ -138,11 +138,22 @@ class Monitor:
             threats.extend(self._emit(self._scan_changed_files(files)))
 
     def recheck_cached_against_feed(self) -> list:
-        """After a feed refresh, re-match cached file hashes (no disk re-read)."""
+        """After a feed refresh, re-match cached file hashes (no disk re-read).
+
+        Scoped to watched roots only — the cache may hold every file ever
+        scanned on the machine, and re-matching all of it hourly is wasteful.
+        """
         threats = []
+        roots = [str(Path(p)).lower().rstrip("\\/") for p in self.watch_paths]
+        clauses, params = [], []
+        for r in roots:
+            if r:
+                clauses.append("LOWER(path) LIKE ?")
+                params.append(r + "%")
+        where = (" WHERE " + " OR ".join(clauses)) if clauses else ""
         with self.store._lock:  # cache table scan under store lock
             rows = self.store._conn.execute(
-                "SELECT path,md5,sha1,sha256 FROM file_cache").fetchall()
+                f"SELECT path,md5,sha1,sha256 FROM file_cache{where}", params).fetchall()
         for r in rows:
             if self._stop.is_set():
                 break
@@ -237,7 +248,7 @@ class Monitor:
                     self._log(f"[monitor] process/network check error: {e}")
             # persistence enumeration spawns PowerShell (~10-20s) — run on a
             # much slower cadence than process/network checks
-            persistence_interval = max(self.process_interval * 5, 300.0)
+            persistence_interval = max(self.process_interval * 5, 900.0)
             if now - self._last_persistence_check >= persistence_interval:
                 self._last_persistence_check = now
                 self.persistence_once()

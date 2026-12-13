@@ -568,11 +568,11 @@ def cmd_update(args) -> int:
             return 0 if ok else 1
         # portable self-replace (frozen exe only)
         main_new = grab("AZUL.exe")
-        new_files = {main_new: Path(sys.executable)}
-        cli_target = Path(sys.executable).with_name("AZUL-CLI.exe")
-        if cli_target.exists():
-            new_files[grab("AZUL-CLI.exe")] = cli_target
-        script = updater.portable_replace(new_files, os.getpid(), Path(sys.executable))
+        targets = updater.portable_targets()
+        new_files = {main_new: targets["AZUL.exe"]}
+        if targets["AZUL-CLI.exe"].exists():
+            new_files[grab("AZUL-CLI.exe")] = targets["AZUL-CLI.exe"]
+        script = updater.portable_replace(new_files, os.getpid(), targets["AZUL.exe"])
         print(f"Update staged ({script}). AZUL will close now, replace its exe, and relaunch.")
         return 0
     except Exception as e:
@@ -582,7 +582,8 @@ def cmd_update(args) -> int:
 
 def cmd_gui(args) -> int:
     from .ui import main as gui_main
-    return gui_main(data_dir=_data_dir(args), api_key=getattr(args, "api_key", None))
+    return gui_main(data_dir=_data_dir(args), api_key=getattr(args, "api_key", None),
+                    start_minimized=bool(getattr(args, "background", False)))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -590,6 +591,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--api-key", default=None, help="abuse.ch Auth-Key (prefer ABUSECH_API_KEY env or .env)")
     p.add_argument("--data-dir", default=None, help=f"data directory (default: {default_data_dir()})")
     p.add_argument("--insecure-ssl", action="store_true", help="disable TLS verification (NOT recommended)")
+    p.add_argument("--background", action="store_true",
+                   help="start the GUI minimized to the system tray (used by autostart)")
     p.add_argument("--version", action="version", version=f"AZUL {__version__}")
     sub = p.add_subparsers(dest="command")
 
@@ -725,9 +728,13 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     # subparser SUPPRESS defaults mean flags must be honoured on the main
     # parser too; normalise missing attrs.
-    for attr, default in (("insecure_ssl", False), ("api_key", None), ("data_dir", None)):
+    for attr, default in (("insecure_ssl", False), ("api_key", None),
+                          ("data_dir", None), ("background", False)):
         if not hasattr(args, attr):
             setattr(args, attr, default)
+    if getattr(args, "background", False) and getattr(args, "command", None) in (None, "gui"):
+        from .ui import main as gui_main
+        return gui_main(data_dir=_data_dir(args), api_key=args.api_key, start_minimized=True)
     if not getattr(args, "command", None):
         parser.print_help()
         return 2
