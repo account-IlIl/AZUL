@@ -819,6 +819,16 @@ class TestUpdater(unittest.TestCase):
             self.assertTrue(seen_progress)
 
 
+class TestNoWindowKwargs(unittest.TestCase):
+    def test_helper_platform_behaviour(self):
+        from azul.runtime import no_window_kwargs
+        kw = no_window_kwargs()
+        if sys.platform.startswith("win"):
+            self.assertEqual(kw.get("creationflags"), 0x08000000)  # CREATE_NO_WINDOW
+        else:
+            self.assertEqual(kw, {})
+
+
 class TestGuiTheme(unittest.TestCase):
     def test_dark_by_default_and_toggle(self):
         try:

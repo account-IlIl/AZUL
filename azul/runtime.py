@@ -9,7 +9,20 @@ work identically from source (`python -m azul`) and from the frozen exe.
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
+
+
+def no_window_kwargs() -> dict:
+    """subprocess kwargs suppressing console windows on Windows.
+
+    GUI-subsystem parents (AZUL.exe, tray) have no console; spawning a
+    console-subsystem child (powershell/tasklist/clamscan/...) would
+    otherwise flash a visible black console window for each call.
+    """
+    if sys.platform.startswith("win"):
+        return {"creationflags": subprocess.CREATE_NO_WINDOW}
+    return {}
 
 # Subcommands that imply CLI behaviour when present in argv.
 CLI_TOKENS = {

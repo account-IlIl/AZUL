@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .heuristics import extract_target
+from .runtime import no_window_kwargs
 
 
 @dataclass
@@ -38,7 +39,7 @@ class PersistenceEntry:
 def _ps_csv(command: str, timeout: int = 60) -> list:
     try:
         r = subprocess.run(["powershell", "-NoProfile", "-Command", command],
-                           capture_output=True, text=True, timeout=timeout)
+                           capture_output=True, text=True, timeout=timeout, **no_window_kwargs())
     except Exception:
         return []
     if r.returncode != 0 or not r.stdout.strip().strip('"'):

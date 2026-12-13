@@ -287,7 +287,7 @@ def portable_replace(new_files: dict, current_pid: int, launch_target: Path) -> 
     script = Path(tempfile.mkdtemp(prefix="azul-update-")) / "azul-update.ps1"
     script.write_text("\n".join(lines) + "\n", encoding="utf-8")
     if sys.platform.startswith("win"):
-        creationflags = 0x00000008 | 0x00000200  # DETACHED | NEW_PROCESS_GROUP
+        creationflags = 0x00000008 | 0x00000200 | 0x08000000  # DETACHED | NEW_GROUP | CREATE_NO_WINDOW
         subprocess.Popen(
             ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
              "-WindowStyle", "Hidden", "-File", str(script)],

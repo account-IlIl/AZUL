@@ -111,7 +111,9 @@ def clamav_scan_paths(paths, binary: str, *, max_size_mb: int = 100,
             f"--max-filesize={max_size_mb}M", "--max-scansize=200M",
             "--detect-pua=yes"]
     args.extend(str(p) for p in paths)
-    proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    from .runtime import no_window_kwargs
+    proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            **no_window_kwargs())
     try:
         while True:
             if cancel is not None and cancel.is_set():

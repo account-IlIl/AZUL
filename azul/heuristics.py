@@ -148,10 +148,12 @@ def authenticode_statuses(paths: list) -> dict:
         "\"$p`t$s\" } }"
     )
     try:
+        from .runtime import no_window_kwargs
         r = subprocess.run(
             ["powershell", "-NoProfile", "-Command", script],
             input="\n".join(str(p) for p in paths),
             capture_output=True, text=True, timeout=max(30, min(300, 10 + len(paths) // 2)),
+            **no_window_kwargs(),
         )
     except Exception:
         return {}

@@ -25,6 +25,7 @@ from .heuristics import (authenticode_statuses, expand_vars, is_user_writable_pa
                          script_abuse_reasons, unsigned_assessment)
 from .models import IOCRecord, ScanResult, Threat, utcnow_iso
 from .persistence import PersistenceEntry, enumerate_persistence
+from .runtime import no_window_kwargs
 from .severity import classify
 from .store import IOCStore
 
@@ -702,7 +703,7 @@ class Scanner:
                 out.append({"pid": int(proc.name), "name": name, "exe": exe})
             return out
         try:  # macOS / BSD best effort: name only, no path -> hash check skipped
-            r = subprocess.run(["ps", "-eo", "pid=,comm="], capture_output=True, text=True, timeout=20)
+            r = subprocess.run(["ps", "-eo", "pid=,comm="], capture_output=True, text=True, timeout=20, **no_window_kwargs())
             out = []
             for line in r.stdout.splitlines():
                 parts = line.split(None, 1)
@@ -718,7 +719,7 @@ class Scanner:
             cmd = ("Get-CimInstance Win32_Process | "
                    "Select-Object ProcessId,Name,ExecutablePath | ConvertTo-Csv -NoTypeInformation")
             r = subprocess.run(["powershell", "-NoProfile", "-Command", cmd],
-                               capture_output=True, text=True, timeout=60)
+                               capture_output=True, text=True, timeout=60, **no_window_kwargs())
             if r.returncode == 0 and r.stdout.strip():
                 import csv, io
                 out = []
@@ -734,7 +735,7 @@ class Scanner:
         except Exception:
             pass
         try:
-            r = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, timeout=30)
+            r = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, timeout=30, **no_window_kwargs())
             import csv, io
             out = []
             for row in csv.reader(io.StringIO(r.stdout)):
@@ -793,7 +794,7 @@ class Scanner:
 
     def _enum_connections_windows(self) -> list:
         try:
-            r = subprocess.run(["netstat", "-ano"], capture_output=True, text=True, timeout=30)
+            r = subprocess.run(["netstat", "-ano"], capture_output=True, text=True, timeout=30, **no_window_kwargs())
         except Exception:
             return []
         out = []

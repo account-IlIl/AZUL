@@ -16,6 +16,8 @@ import subprocess
 import sys
 import threading
 
+from .runtime import no_window_kwargs
+
 
 class Notifier:
     def __init__(self, icon=None, log_cb=None, on_quit=None):
@@ -78,7 +80,7 @@ class Notifier:
                 r = subprocess.run(
                     ["powershell", "-NoProfile", "-Command",
                      "if (Get-Module -ListAvailable BurntToast) { 'yes' }"],
-                    capture_output=True, text=True, timeout=15)
+                    capture_output=True, text=True, timeout=15, **no_window_kwargs())
                 self._burnttoast_ok = "yes" in (r.stdout or "")
             except Exception:
                 self._burnttoast_ok = False
@@ -92,7 +94,7 @@ class Notifier:
                   f"'{esc(message)}' -Silent")
         try:
             r = subprocess.run(["powershell", "-NoProfile", "-Command", script],
-                               capture_output=True, text=True, timeout=20)
+                               capture_output=True, text=True, timeout=20, **no_window_kwargs())
             return r.returncode == 0
         except Exception:
             return False
@@ -110,7 +112,8 @@ class Notifier:
                     exe = shutil.which("notify-send")
                     if exe:
                         subprocess.Popen([exe, title, message],
-                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                         **no_window_kwargs())
                         return True
                 elif sys.platform == "darwin":
                     exe = shutil.which("osascript")
@@ -119,7 +122,8 @@ class Notifier:
                         script = (f'display notification "{esc(message)}" '
                                   f'with title "{esc(title)}"')
                         subprocess.Popen([exe, "-e", script],
-                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                         **no_window_kwargs())
                         return True
                 elif sys.platform.startswith("win"):
                     return self._notify_burnttoast(title, message)

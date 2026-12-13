@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 from .config import default_data_dir
+from .runtime import no_window_kwargs
 
 
 def pidfile_path(data_dir=None) -> Path:
@@ -54,7 +55,7 @@ def pid_alive(pid: int) -> bool:
     if sys.platform.startswith("win"):
         try:
             r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"],
-                               capture_output=True, text=True, timeout=10)
+                               capture_output=True, text=True, timeout=10, **no_window_kwargs())
             return str(pid) in (r.stdout or "")
         except Exception:
             return False
