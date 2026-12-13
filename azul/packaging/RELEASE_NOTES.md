@@ -1,9 +1,13 @@
 <!-- Release notes source of truth (used by .github/workflows/release.yml).
      Update the version heading + "What's new" section for each release. -->
 
-# AZUL v1.3.5
+# AZUL v1.3.6
 
 AZUL is a Windows malware scanner powered by live [abuse.ch](https://hunting.abuse.ch/api/) threat intelligence (ThreatFox, MalwareBazaar, URLhaus, plus the Hunting false-positive list) — this release is the current, cumulative build.
+
+## ✍️ What's new in v1.3.6
+
+- **UI text cleanup** — consistent sentence-case capitalization across all labels, buttons, checkboxes, headings (incl. `SHA-256`), status bar, and detail pane; US spelling standardized (`minimized`, `behavioral`, `artifact`, `Canceling`); clearer footer note and report suggestion wording
 
 ## 🧹 What's new in v1.3.5
 

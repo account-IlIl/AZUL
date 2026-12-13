@@ -258,11 +258,11 @@ class AzulApp:
         self.key_entry = ttk.Entry(key_row, textvariable=self.key_var, show="*")
         self.key_entry.pack(side="left", fill="x", expand=True)
         self.show_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(key_row, text="show", variable=self.show_var,
+        ttk.Checkbutton(key_row, text="Show", variable=self.show_var,
                         command=lambda: self.key_entry.config(show="" if self.show_var.get() else "*")).pack(side="left")
         self.remember_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(left, text="remember key on this machine", variable=self.remember_var).pack(anchor="w")
-        ttk.Checkbutton(left, text="dark mode", variable=self.dark_var,
+        ttk.Checkbutton(left, text="Remember key on this machine", variable=self.remember_var).pack(anchor="w")
+        ttk.Checkbutton(left, text="Dark mode", variable=self.dark_var,
                         command=self._apply_theme).pack(anchor="w", pady=(2, 0))
         ttk.Label(left, text="Get a free key: https://auth.abuse.ch/", style="Muted.TLabel").pack(anchor="w", pady=(0, 4))
 
@@ -283,18 +283,18 @@ class AzulApp:
         self.opt_proc = tk.BooleanVar(value=True)
         self.opt_net = tk.BooleanVar(value=True)
         self.opt_content = tk.BooleanVar(value=False)
-        for var, label in ((self.opt_feed, "update feed before scan"),
-                           (self.opt_proc, "scan running processes"),
-                           (self.opt_net, "check network connections"),
-                           (self.opt_content, "scan text-file content for IoCs")):
+        for var, label in ((self.opt_feed, "Update feed before scan"),
+                           (self.opt_proc, "Scan running processes"),
+                           (self.opt_net, "Check network connections"),
+                           (self.opt_content, "Scan text-file content for IoCs")):
             ttk.Checkbutton(checks, text=label, variable=var).pack(anchor="w", pady=(1, 0))
 
         self.opt_persist = tk.BooleanVar(value=True)
         self.opt_heur = tk.BooleanVar(value=True)
         self.opt_yara = tk.BooleanVar(value=engines.YARA_AVAILABLE)
         self.opt_clamav = tk.BooleanVar(value=False)
-        ttk.Checkbutton(checks, text="check persistence points", variable=self.opt_persist).pack(anchor="w", pady=(1, 0))
-        ttk.Checkbutton(checks, text="flag unsigned executables (heuristic)", variable=self.opt_heur).pack(anchor="w", pady=(1, 0))
+        ttk.Checkbutton(checks, text="Check persistence points", variable=self.opt_persist).pack(anchor="w", pady=(1, 0))
+        ttk.Checkbutton(checks, text="Flag unsigned executables (heuristic)", variable=self.opt_heur).pack(anchor="w", pady=(1, 0))
         yara_label = "YARA rules (heuristic)" + ("" if engines.YARA_AVAILABLE else " — install: pip install 'azul-av[engines]'")
         yara_cb = ttk.Checkbutton(checks, text=yara_label, variable=self.opt_yara)
         yara_cb.pack(anchor="w", pady=(1, 0))
@@ -322,7 +322,7 @@ class AzulApp:
 
         self.progress = ttk.Progressbar(left, mode="indeterminate")
         self.progress.pack(fill="x", pady=(3, 0))
-        ttk.Label(left, text="Never auto-deletes; quarantine is explicit.",
+        ttk.Label(left, text="Never deletes automatically — quarantine is explicit.",
                   style="Muted.TLabel", justify="left").pack(anchor="w", pady=(3, 0))
 
         cards = ttk.Frame(right)
@@ -371,20 +371,20 @@ class AzulApp:
         opt_row.pack(fill="x", pady=(2, 0))
         self.opt_rt = tk.BooleanVar(value=True)
         self.opt_deep = tk.BooleanVar(value=False)
-        ttk.Checkbutton(opt_row, text="real-time watching", variable=self.opt_rt).pack(side="left")
-        ttk.Checkbutton(opt_row, text="deep online check (API key)", variable=self.opt_deep).pack(side="left", padx=12)
+        ttk.Checkbutton(opt_row, text="Real-time watching", variable=self.opt_rt).pack(side="left")
+        ttk.Checkbutton(opt_row, text="Deep online check (API key)", variable=self.opt_deep).pack(side="left", padx=12)
         self.opt_background = tk.BooleanVar(value=True)
-        ttk.Checkbutton(opt_row, text="tray when closed", variable=self.opt_background).pack(side="left", padx=12)
+        ttk.Checkbutton(opt_row, text="Tray when closed", variable=self.opt_background).pack(side="left", padx=12)
         self.opt_update = tk.BooleanVar(value=True)
-        ttk.Checkbutton(opt_row, text="check for updates", variable=self.opt_update).pack(side="left", padx=12)
+        ttk.Checkbutton(opt_row, text="Check for updates", variable=self.opt_update).pack(side="left", padx=12)
 
         opt_row2 = ttk.Frame(tab_threats)
         opt_row2.pack(fill="x", pady=(2, 0))
         self.opt_startmin = tk.BooleanVar(value=bool(self._prefs.get("start_minimized", False)))
         self.opt_autostart = tk.BooleanVar(value=_autostart.is_enabled())
-        ttk.Checkbutton(opt_row2, text="start minimized to tray",
+        ttk.Checkbutton(opt_row2, text="Start minimized to tray",
                         variable=self.opt_startmin, command=self._on_startmin_toggle).pack(side="left")
-        auto_cb = ttk.Checkbutton(opt_row2, text="start with Windows",
+        auto_cb = ttk.Checkbutton(opt_row2, text="Start with Windows",
                                   variable=self.opt_autostart, command=self._on_autostart_toggle)
         auto_cb.pack(side="left", padx=12)
         if sys.platform != "win32":
@@ -491,8 +491,8 @@ class AzulApp:
             self.card_vars["medium"].set(str(by.get("medium", 0)))
             self.card_vars["low"].set(str(by.get("low", 0)))
         self.status_var.set(
-            f"feed: {st['total_iocs']} IoCs · updated {st['last_feed_at'] or 'never'}"
-            f" · key {mask_key(self.key_var.get() or resolve_api_key(None, self.data_dir))}"
+            f"Feed: {st['total_iocs']} IoCs · Updated: {st['last_feed_at'] or 'never'}"
+            f" · Key: {mask_key(self.key_var.get() or resolve_api_key(None, self.data_dir))}"
         )
 
     def _client(self) -> AbuseChClient:
@@ -523,7 +523,7 @@ class AzulApp:
 
     def _on_cancel(self):
         self.cancel.set()
-        self._log("Cancelling…")
+        self._log("Canceling…")
 
     def _on_feed(self):
         if self._busy:
@@ -742,6 +742,7 @@ class AzulApp:
         for col, w in (("original", 380), ("sha256", 180), ("when", 150), ("exists", 70)):
             tree.heading(col, text=col.capitalize())
             tree.column(col, width=w)
+        tree.heading("sha256", text="SHA-256")
         tree.pack(fill="both", expand=True, padx=8, pady=4)
         state: dict = {"entries": []}
 
@@ -821,7 +822,7 @@ class AzulApp:
             return
         t = self._threats[int(sel[0])]
         txt = [f"{t.title}  [{severity_label(t.severity, heuristic=(t.source == 'heuristic'))} score={t.score}]",
-               f"Malware: {t.malware or 'unknown'} · threat type: {t.threat_type or '?'} · confidence: {t.confidence}%",
+               f"Malware: {t.malware or 'unknown'} · Threat type: {t.threat_type or '?'} · Confidence: {t.confidence}%",
                f"Indicator: {t.indicator}"]
         if t.path:
             txt.append(f"Path: {t.path}")

@@ -72,7 +72,7 @@ IMPACT_BY_TYPE = {
 }
 
 GENERIC_IMPACT = (
-    "This artefact matches a known indicator of compromise from abuse.ch threat intelligence. "
+    "This artifact matches a known indicator of compromise from abuse.ch threat intelligence. "
     "Exact impact depends on the malware family; treat the match as a confirmed infection lead until disproven."
 )
 

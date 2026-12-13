@@ -28,11 +28,11 @@ def security_suggestions(result: ScanResult, feed_stats: dict, threats: list | N
     if "ransom" in hay:
         suggestions.append("Ransomware families are active in current intelligence: maintain offline/immutable backups (3-2-1 rule), test restores, and patch remote-access services first.")
     if "stealer" in hay or "credential" in hay:
-        suggestions.append("Stealer/credential-theft indicators are trending: enforce MFA (passkeys preferred), rotate reused passwords, and consider a password manager so browser-stored secrets are minimised.")
+        suggestions.append("Stealer/credential-theft indicators are trending: enforce MFA (passkeys preferred), rotate reused passwords, and consider a password manager so browser-stored secrets are minimized.")
     if "payload_delivery" in hay or "malware_download" in hay:
         suggestions.append("Payload-delivery infrastructure is heavily represented: only install signed software from vendor sites, keep browsers updated, and treat unexpected script/Office-macro downloads as hostile.")
     if "botnet_cc" in hay:
-        suggestions.append("Botnet C2 indicators are common in the feed: block flagged ip:port/domain indicators at the firewall or DNS filter, and review autostart/services hunt results after any network hit.")
+        suggestions.append("Botnet C2 indicators are common in the feed: block flagged ip:port/domain indicators at the firewall or DNS filter, and check autostart entries and services after any network hit.")
     if "phishing" in hay:
         suggestions.append("Phishing indicators are present: prefer passkeys/hardware MFA for email and banking, and verify sender domains before entering credentials.")
     if any(t.kind == "network_connection" for t in threats):
@@ -45,12 +45,12 @@ def security_suggestions(result: ScanResult, feed_stats: dict, threats: list | N
 
     suggestions.extend([
         "Keep the feed fresh: enable continuous monitoring (`azul monitor` / GUI Monitor) so new IoCs are matched against already-scanned files.",
-        "Run AZUL as a second opinion alongside your realtime AV (e.g. Microsoft Defender) — IoC/hash matching complements, but does not replace, behavioural AV/EDR.",
+        "Run AZUL as a second opinion alongside your realtime AV (e.g. Microsoft Defender) — IoC/hash matching complements, but does not replace, behavioral AV/EDR.",
         "Run daily work as a standard (non-admin) user, keep the OS fully patched, and keep Windows Firewall / macOS firewall enabled.",
         "Before dismissing a detection, check the abuse.ch false-positive list note in the report and verify the file's publisher/signature.",
     ])
     if by_sev.get("high"):
-        suggestions.insert(0, f"Immediate: {by_sev['high']} high-severity detection(s) need quarantine + password rotation from a clean device before normal use resumes.")
+        suggestions.insert(0, f"Immediate: {by_sev['high']} high-severity detection(s) require quarantine and password rotation from a clean device before normal use resumes.")
     return suggestions
 
 
