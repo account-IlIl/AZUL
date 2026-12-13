@@ -17,6 +17,16 @@ new/changed files as they appear.
 > instead of one. AZUL never deletes files automatically; quarantine is an
 > explicit, reversible user action.
 
+## Screenshots
+
+| Scan results | History & detections |
+|:---:|:---:|
+| ![AZUL main window with scan threats](azul/docs/main-window.png) | ![AZUL history tab with recorded scans and detections](azul/docs/history.png) |
+| **Update prompt** | **Quarantine manager** |
+| ![AZUL update available dialog](azul/docs/update-dialog.png) | ![AZUL quarantine manager](azul/docs/quarantine.png) |
+
+_Demo data shown._
+
 ## How it works
 
 ```
