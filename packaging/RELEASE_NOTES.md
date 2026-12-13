@@ -1,0 +1,86 @@
+<!-- Release notes source of truth (used by .github/workflows/release.yml).
+     Update the version heading + "What's new" section for each release. -->
+
+# AZUL v1.2.0
+
+AZUL is a Windows malware scanner powered by live [abuse.ch](https://hunting.abuse.ch/api/) threat intelligence (ThreatFox, MalwareBazaar, URLhaus, plus the Hunting false-positive list) — this release is the current, cumulative build.
+
+## ✨ What's new in v1.2.0 — Auto-update
+
+- On GUI launch, AZUL checks GitHub for a newer release and offers: **Download & Install**, **Portable EXE instead** (installed builds), **Skip this version**, or **Later**
+- Downloads are verified against the release `SHA256SUMS.txt` before anything is applied
+- Installed builds upgrade silently in place via the Inno Setup installer; portable builds self-replace and relaunch
+- Checks are cached (12h) and can be opted out via the “check for updates” toggle or `AZUL_NO_UPDATE_CHECK=1`
+- CLI equivalent: `azul update [--check|--apply|--portable]`
+- Your data in `%USERPROFILE%\.azul` (feeds, history, settings, quarantine) is preserved across updates
+
+## 🛡️ Detection
+
+- **File hash matching** — MD5/SHA-1/SHA-256 against ~22k live IoCs, with parallel hashing (`--workers`, GUI uses 4)
+- **Running-process matching** — hashes of process executables checked against known malware
+- **Network matching** — live connections checked against malicious IP / IP:port indicators
+- **Persistence hunting** — Run keys, Startup folders, scheduled tasks, services (Windows); autostart/systemd units (Linux); LaunchAgents (macOS). Known-malware targets are high severity; unsigned or interpreter-abuse entries in user-writable locations are labelled heuristics
+- **Unsigned-executable heuristic** — Authenticode batch checks; system-binary masquerades in user-writable paths escalate
+- **Text-content scanning** (`--content-scan`) — URLs/IPs/domains extracted from scripts and documents and matched to IoCs
+- **YARA** — bundled starter ruleset (`azul/rules/`), extensible via `~/.azul/rules/`; auto-enabled when `yara-python` is present (`--no-yara` to skip)
+- **ClamAV bridge** (`--clamav`) — second-engine pass when `clamscan` is available
+- **Online deep-check** (`azul deep-check`, `azul scan --deep-online`) — exact-hash reverification on MalwareBazaar/ThreatFox/URLhaus, then fuzzy variants by **imphash** (stdlib PE parser, pefile-compatible) and **TLSH** where the native library is available; validly-signed PEs skip fuzzy by design; results cached 30 days
+- **False-positive suppression** — abuse.ch consolidated FP list downgrades matches to low with an explanatory note (never silently hidden)
+- **Severity scoring** — transparent 0–100 score → low/medium/high, each detection with malware family, potential impact, and concrete remediation steps
+
+## 🖥️ Interface & background running
+
+- **New shield logo branding** — GUI header + window icon, tray icon, exe/installer/shortcut icons
+- **Dark mode by default** (light theme toggle in Scan setup)
+- **Runs in the background**: closing the window hides AZUL to the system tray and monitoring continues; tray menu offers Open / Toggle monitoring / Scan now / Quit (uncheck “tray when closed” to quit on close)
+- **Desktop notifications** for detections — high severity always, medium/low when the GUI is unfocused or hidden (`azul monitor --no-notify` disables CLI notifications)
+- **Real-time file watching** — Windows `ReadDirectoryChangesW` / Linux inotify with debouncing, polling fallback elsewhere (`azul monitor --no-realtime` to force polling)
+- **Continuous monitoring** — feed refresh re-matches already-cached files against new IoCs without re-reading them
+
+## 🧰 Response & history
+
+- **Quarantine** — hash-verified move (never auto-deletes), reversible; GUI quarantine manager (restore/purge) and `azul quarantine [--list|--restore]`
+- **Kill malicious process** — explicit, PID-reuse-checked termination from the GUI
+- **Scan history & alerts** — every scan and monitor alert is persisted (GUI History tab, `azul history [--json]`)
+- **Reports** — self-contained HTML, JSON, and text reports with trend-based security suggestions, generated per scan
+
+## 📦 Installation
+
+| Asset | Use |
+|---|---|
+| `AZUL-Setup.exe` | Recommended installer (Start-menu + optional desktop shortcuts, in-place upgrades, clean uninstall) |
+| `AZUL.exe` | Portable GUI build — double-click to open, no console window |
+| `AZUL-CLI.exe` | Console build for terminal/script/daemon/service use (the python/pythonw pairing) |
+| `SHA256SUMS.txt` | SHA-256 checksums for the assets above |
+
+Notes:
+
+- The builds are not code-signed, so SmartScreen may warn on first run: **More info → Run anyway**
+- Requires 64-bit Windows 10/11
+- Preferred over downloading older releases: this is the only published release
+
+## ⌨️ Commands
+
+- `azul scan [paths…]` — feed update (unless `--offline`), file/process/network/persistence/heuristic checks, reports + history
+- `azul feed` — refresh the local threat-intel DB (`--stats`, `--import-json` for air-gapped use)
+- `azul monitor [paths…]` — continuous real-time monitoring with desktop notifications
+- `azul deep-check <files…>` — online exact + fuzzy-variant check
+- `azul lookup <hash|ip|domain|url> [--online]` — indicator lookup
+- `azul check-file <file> [--online]` — hash and match a single file
+- `azul update [--check|--apply|--portable]` — check for and install the latest release
+- `azul tray` — system-tray mode
+- `azul daemon start|stop|status` — detached background monitor with PID file + log
+- `azul service install|start|stop|remove|status` — Windows service mode (SCM)
+- `azul quarantine <file> [--restore|--list]` — quarantine management
+- `azul history [--json]` — recorded scans and detections
+- `azul gui` — desktop interface
+
+## ⚠️ Scope & known limitations
+
+- AZUL is an IoC/hash-matching scanner: a clean result means **no matches against the current feed**, not a guarantee of safety. Run it alongside a realtime AV/EDR (e.g. Microsoft Defender), never instead of one
+- Heuristic detections (unsigned executables, persistence leads, YARA/ClamAV, fuzzy variants) are labelled as heuristics — leads to verify, not verdicts, and they can false-positive on legitimate admin/dev tooling
+- TLSH hashing needs the native `tlsh` library, whose PyPI wheel is empty on some Windows setups; exact-hash and imphash paths work regardless
+- macOS file watching uses the polling fallback (Windows/Linux are native real-time)
+- Malware samples are never downloaded — only metadata and hashes
+
+**Full commit history:** https://github.com/account-IlIl/AZUL/commits/main/
