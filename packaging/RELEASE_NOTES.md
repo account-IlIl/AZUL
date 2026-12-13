@@ -1,9 +1,13 @@
 <!-- Release notes source of truth (used by .github/workflows/release.yml).
      Update the version heading + "What's new" section for each release. -->
 
-# AZUL v1.2.0
+# AZUL v1.2.1
 
 AZUL is a Windows malware scanner powered by live [abuse.ch](https://hunting.abuse.ch/api/) threat intelligence (ThreatFox, MalwareBazaar, URLhaus, plus the Hunting false-positive list) — this release is the current, cumulative build.
+
+## 🔧 What's new in v1.2.1
+
+- **No more flashing PowerShell windows** — internal subprocesses (persistence enumeration, Authenticode checks, process listing, ClamAV, notifications) now run fully hidden (`CREATE_NO_WINDOW`); previously the GUI could flash a black console during scans and periodic background checks
 
 ## ✨ What's new in v1.2.0 — Auto-update
 
