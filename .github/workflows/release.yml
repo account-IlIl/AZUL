@@ -74,7 +74,7 @@ jobs:
         with:
           tag_name: ${{ github.ref_name }}
           name: AZUL ${{ github.ref_name }}
-          body_path: packaging/RELEASE_NOTES.md
+          body_path: src/packaging/RELEASE_NOTES.md
           files: |
             src/dist/AZUL.exe
             src/dist/AZUL-CLI.exe
