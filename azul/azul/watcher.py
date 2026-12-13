@@ -34,11 +34,12 @@ def diff_snapshots(old: dict, new: dict) -> tuple:
 
 
 def take_snapshot(roots, max_size=None, exclude_dirs=None) -> dict:
+    from .runtime import canonical_path
     snap = {}
-    excl = [os.path.normcase(str(Path(d).absolute())).rstrip("\\/") for d in (exclude_dirs or [])]
+    excl = [canonical_path(d).rstrip("\\/") for d in (exclude_dirs or [])]
 
     def _excluded(fp):
-        p = os.path.normcase(str(Path(fp).absolute()))
+        p = canonical_path(fp)
         return any(p == d or p.startswith(d + "\\") or p.startswith(d + "/") for d in excl)
 
     for fp in iter_files(roots, max_size=max_size):

@@ -13,6 +13,23 @@ import subprocess
 import sys
 
 
+def canonical_path(p) -> str:
+    """Absolute, case-normalised path with 8.3 short names (e.g. RUNNER~1 in
+    CI TEMP dirs) expanded to long form, for reliable prefix comparisons."""
+    s = os.path.normcase(os.path.abspath(str(p)))
+    if sys.platform.startswith("win") and "~" in s:
+        try:
+            import ctypes
+            needed = ctypes.windll.kernel32.GetLongPathNameW(s, None, 0)
+            if needed:
+                buf = ctypes.create_unicode_buffer(needed)
+                if ctypes.windll.kernel32.GetLongPathNameW(s, buf, needed):
+                    return os.path.normcase(str(buf.value))
+        except Exception:
+            pass
+    return s
+
+
 def no_window_kwargs() -> dict:
     """subprocess kwargs suppressing console windows on Windows.
 

@@ -25,7 +25,7 @@ from .heuristics import (authenticode_statuses, expand_vars, is_user_writable_pa
                          script_abuse_reasons, unsigned_assessment)
 from .models import IOCRecord, ScanResult, Threat, utcnow_iso
 from .persistence import PersistenceEntry, enumerate_persistence
-from .runtime import no_window_kwargs
+from .runtime import canonical_path, no_window_kwargs
 from .severity import classify
 from .store import IOCStore
 
@@ -131,7 +131,7 @@ class Scanner:
 
         def add(p):
             try:
-                s = os.path.normcase(str(Path(p).resolve()))
+                s = canonical_path(p)
             except Exception:
                 return
             if s not in dirs:
@@ -161,7 +161,7 @@ class Scanner:
 
     def is_self_path(self, path) -> bool:
         try:
-            p = os.path.normcase(str(Path(path).absolute()))
+            p = canonical_path(path)
         except Exception:
             return False
         for d in self.self_dirs():
