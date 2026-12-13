@@ -1,0 +1,319 @@
+"""SQLite-backed local threat-intelligence store + file-hash cache.
+
+One row per (source, ioc_type, value). Normalised values are indexed so
+hash / IP / domain lookups are point queries.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from pathlib import Path
+
+from .models import IOCRecord, normalize_ioc_type, normalize_value, utcnow_iso
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS iocs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source TEXT NOT NULL,
+    source_id TEXT DEFAULT '',
+    value TEXT NOT NULL,
+    value_norm TEXT NOT NULL,
+    ioc_type TEXT NOT NULL,
+    malware TEXT DEFAULT '',
+    malware_printable TEXT DEFAULT '',
+    threat_type TEXT DEFAULT '',
+    threat_desc TEXT DEFAULT '',
+    confidence INTEGER DEFAULT 50,
+    first_seen TEXT,
+    last_seen TEXT,
+    tags TEXT DEFAULT '[]',
+    reference TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE(source, ioc_type, value_norm)
+);
+CREATE INDEX IF NOT EXISTS idx_iocs_value ON iocs(value_norm);
+CREATE INDEX IF NOT EXISTS idx_iocs_type_value ON iocs(ioc_type, value_norm);
+CREATE INDEX IF NOT EXISTS idx_iocs_first_seen ON iocs(first_seen);
+
+CREATE TABLE IF NOT EXISTS fplist (
+    entry_type TEXT NOT NULL,
+    entry_value TEXT NOT NULL,
+    UNIQUE(entry_type, entry_value)
+);
+
+CREATE TABLE IF NOT EXISTS file_cache (
+    path TEXT PRIMARY KEY,
+    size INTEGER NOT NULL,
+    mtime_ns INTEGER NOT NULL,
+    md5 TEXT NOT NULL,
+    sha1 TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    scanned_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS feed_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT
+);
+"""
+
+
+def _row_to_ioc(row) -> IOCRecord:
+    return IOCRecord(
+        source=row["source"],
+        source_id=row["source_id"] or "",
+        value=row["value"],
+        ioc_type=row["ioc_type"],
+        malware=row["malware"] or "",
+        malware_printable=row["malware_printable"] or "",
+        threat_type=row["threat_type"] or "",
+        threat_desc=row["threat_desc"] or "",
+        confidence=row["confidence"] or 50,
+        first_seen=row["first_seen"],
+        last_seen=row["last_seen"],
+        tags=json.loads(row["tags"] or "[]"),
+        reference=row["reference"],
+    )
+
+
+class IOCStore:
+    def __init__(self, path: Path | str):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._conn = sqlite3.connect(str(self.path), check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA synchronous=NORMAL")
+        with self._lock:
+            self._conn.executescript(SCHEMA)
+            self._conn.commit()
+
+    def close(self):
+        with self._lock:
+            self._conn.close()
+
+    # -- feed meta ---------------------------------------------------------
+    def set_meta(self, key: str, value: str):
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO feed_meta(key,value) VALUES(?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, value),
+            )
+            self._conn.commit()
+
+    def get_meta(self, key: str) -> str | None:
+        with self._lock:
+            row = self._conn.execute("SELECT value FROM feed_meta WHERE key=?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    @property
+    def last_feed_at(self) -> str | None:
+        return self.get_meta("last_feed_at")
+
+    # -- IOCs --------------------------------------------------------------
+    def upsert_iocs(self, iocs) -> int:
+        now = utcnow_iso()
+        rows = []
+        for i in iocs:
+            rows.append((
+                i.source, i.source_id, i.value, i.value.lower().rstrip(".") if i.ioc_type == "domain" else i.value,
+                i.ioc_type, i.malware, i.malware_printable, i.threat_type,
+                i.threat_desc, i.confidence, i.first_seen, i.last_seen,
+                json.dumps(list(i.tags or [])), i.reference, now,
+            ))
+        if not rows:
+            return 0
+        with self._lock:
+            before = self._conn.total_changes
+            self._conn.executemany(
+                """INSERT INTO iocs(source,source_id,value,value_norm,ioc_type,malware,
+                       malware_printable,threat_type,threat_desc,confidence,first_seen,
+                       last_seen,tags,reference,created_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(source,ioc_type,value_norm) DO UPDATE SET
+                       malware=excluded.malware, malware_printable=excluded.malware_printable,
+                       threat_type=excluded.threat_type, threat_desc=excluded.threat_desc,
+                       confidence=excluded.confidence,
+                       first_seen=COALESCE(excluded.first_seen, iocs.first_seen),
+                       last_seen=COALESCE(excluded.last_seen, iocs.last_seen),
+                       tags=excluded.tags, reference=excluded.reference""",
+                rows,
+            )
+            self._conn.commit()
+            return self._conn.total_changes - before
+
+    def replace_fplist(self, entries) -> int:
+        """entries: iterable of (entry_type_raw, value)."""
+        rows = []
+        for etype, value in entries:
+            t = normalize_ioc_type(etype)
+            rows.append((t, normalize_value(t, value)))
+        with self._lock:
+            self._conn.execute("DELETE FROM fplist")
+            self._conn.executemany("INSERT OR IGNORE INTO fplist(entry_type,entry_value) VALUES(?,?)", rows)
+            self._conn.commit()
+        return len(rows)
+
+    def is_false_positive(self, ioc: IOCRecord) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM fplist WHERE entry_type=? AND entry_value=?",
+                (ioc.ioc_type, ioc.value),
+            ).fetchone()
+        return row is not None
+
+    def fplist_count(self) -> int:
+        with self._lock:
+            return self._conn.execute("SELECT COUNT(*) c FROM fplist").fetchone()["c"]
+
+    def get_ioc(self, ioc_type: str, value: str) -> list:
+        t = normalize_ioc_type(ioc_type)
+        v = normalize_value(t, value)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM iocs WHERE ioc_type=? AND value_norm=?", (t, v)
+            ).fetchall()
+        return [_row_to_ioc(r) for r in rows]
+
+    def match_hashes(self, md5: str = "", sha1: str = "", sha256: str = "") -> list:
+        """Return all IOC records matching any of the three digests."""
+        wanted = [("md5", md5), ("sha1", sha1), ("sha256", sha256)]
+        wanted = [(t, v.lower()) for t, v in wanted if v]
+        if not wanted:
+            return []
+        clauses = " OR ".join("(ioc_type=? AND value_norm=?)" for _ in wanted)
+        params = [p for pair in wanted for p in pair]
+        with self._lock:
+            rows = self._conn.execute(f"SELECT * FROM iocs WHERE {clauses}", params).fetchall()
+        return [_row_to_ioc(r) for r in rows]
+
+    def match_ip(self, ip: str, port: int | None = None) -> list:
+        ip = ip.strip().lower()
+        candidates = [("ip", ip)]
+        if port:
+            candidates.append(("ip_port", f"{ip}:{port}"))
+        clauses = " OR ".join("(ioc_type=? AND value_norm=?)" for _ in candidates)
+        params = [p for pair in candidates for p in pair]
+        with self._lock:
+            rows = self._conn.execute(f"SELECT * FROM iocs WHERE {clauses}", params).fetchall()
+        return [_row_to_ioc(r) for r in rows]
+
+    def match_domain(self, host: str) -> list:
+        """Exact host match, plus parent-domain IOCs (mail.evil.com hits evil.com)."""
+        host = normalize_value("domain", host)
+        if not host:
+            return []
+        suffixes = [host]
+        parts = host.split(".")
+        for i in range(1, len(parts) - 1):
+            suffixes.append(".".join(parts[i:]))
+        placeholders = ",".join("?" for _ in suffixes)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM iocs WHERE ioc_type='domain' AND value_norm IN ({placeholders})",
+                suffixes,
+            ).fetchall()
+        return [_row_to_ioc(r) for r in rows]
+
+    def match_url(self, url: str) -> list:
+        u = normalize_value("url", url)
+        exact = self.get_ioc("url", u)
+        if exact:
+            return exact
+        # host fallback: a known-malicious URL host referenced in scanned content
+        try:
+            from urllib.parse import urlparse
+            host = urlparse(url).hostname or ""
+        except Exception:
+            host = ""
+        return self.match_domain(host) if host else []
+
+    def prune_expired_network_iocs(self, retain_days: int = 180) -> int:
+        """Drop ip/domain/url IOCs whose first_seen is older than retain_days.
+
+        Hash IOCs are retained (they cannot become false positives against
+        new files the way recycled IPs/domains can). ThreatFox itself
+        expires network IOCs after ~6 months.
+        """
+        with self._lock:
+            cur = self._conn.execute(
+                """DELETE FROM iocs WHERE ioc_type IN ('ip','ip_port','domain','url')
+                   AND first_seen IS NOT NULL
+                   AND first_seen < datetime('now', ?)""",
+                (f"-{int(retain_days)} days",),
+            )
+            self._conn.commit()
+            return cur.rowcount
+
+    # -- file hash cache ---------------------------------------------------
+    def cache_get(self, path: str, size: int, mtime_ns: int):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT md5,sha1,sha256 FROM file_cache WHERE path=? AND size=? AND mtime_ns=?",
+                (path, size, mtime_ns),
+            ).fetchone()
+        if row:
+            return {"md5": row["md5"], "sha1": row["sha1"], "sha256": row["sha256"]}
+        return None
+
+    def cache_put(self, path: str, size: int, mtime_ns: int, hashes: dict):
+        with self._lock:
+            self._conn.execute(
+                """INSERT INTO file_cache(path,size,mtime_ns,md5,sha1,sha256,scanned_at)
+                   VALUES(?,?,?,?,?,?,?)
+                   ON CONFLICT(path) DO UPDATE SET size=excluded.size,
+                       mtime_ns=excluded.mtime_ns, md5=excluded.md5,
+                       sha1=excluded.sha1, sha256=excluded.sha256, scanned_at=excluded.scanned_at""",
+                (path, size, mtime_ns, hashes["md5"], hashes["sha1"], hashes["sha256"], utcnow_iso()),
+            )
+            self._conn.commit()
+
+    # -- stats / trends -----------------------------------------------------
+    def stats(self) -> dict:
+        with self._lock:
+            total = self._conn.execute("SELECT COUNT(*) c FROM iocs").fetchone()["c"]
+            by_type = {
+                r["ioc_type"]: r["c"]
+                for r in self._conn.execute(
+                    "SELECT ioc_type, COUNT(*) c FROM iocs GROUP BY ioc_type"
+                ).fetchall()
+            }
+            by_source = {
+                r["source"]: r["c"]
+                for r in self._conn.execute(
+                    "SELECT source, COUNT(*) c FROM iocs GROUP BY source"
+                ).fetchall()
+            }
+            newest = self._conn.execute("SELECT MAX(first_seen) m FROM iocs").fetchone()["m"]
+            top_malware = [
+                {"name": r["n"], "count": r["c"]}
+                for r in self._conn.execute(
+                    """SELECT COALESCE(NULLIF(malware_printable,''), NULLIF(malware,''),
+                               'unknown') n, COUNT(*) c FROM iocs
+                       GROUP BY n ORDER BY c DESC LIMIT 10"""
+                ).fetchall()
+            ]
+            by_threat_type = {
+                r["threat_type"]: r["c"]
+                for r in self._conn.execute(
+                    """SELECT COALESCE(NULLIF(threat_type,''),'unknown') threat_type, COUNT(*) c
+                       FROM iocs GROUP BY threat_type ORDER BY c DESC LIMIT 15"""
+                ).fetchall()
+            }
+            new_24h = self._conn.execute(
+                "SELECT COUNT(*) c FROM iocs WHERE first_seen >= datetime('now','-1 day')"
+            ).fetchone()["c"]
+        return {
+            "total_iocs": total,
+            "by_type": by_type,
+            "by_source": by_source,
+            "newest_ioc_first_seen": newest,
+            "top_malware": top_malware,
+            "by_threat_type": by_threat_type,
+            "new_last_24h": new_24h,
+            "fplist_entries": self.fplist_count(),
+            "last_feed_at": self.last_feed_at,
+        }

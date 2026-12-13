@@ -1,0 +1,466 @@
+"""AZUL command-line interface.
+
+Examples:
+  azul scan ~/Downloads --output-dir reports
+  azul scan                      # quick scan: Downloads/Desktop/Documents
+  azul feed --stats
+  azul check-file suspicious.exe --online
+  azul lookup 1.2.3.4 --online
+  azul monitor ~/Downloads ~/Documents
+  azul quarantine C:\\path\\bad.exe
+  azul gui
+Set ABUSECH_API_KEY in the environment (or .env) — never commit it.
+"""
+from __future__ import annotations
+
+import argparse
+import ipaddress
+import json
+import re
+import sys
+import time
+from pathlib import Path
+
+from . import __version__
+from .abusech import AbuseChClient, AbuseChError
+from .config import db_path, default_data_dir, mask_key, resolve_api_key, save_api_key
+from .feed import import_iocs_json, refresh_feed
+from .models import utcnow_iso
+from .monitor import Monitor
+from .report import build_report, render_html, render_text, write_json_report
+from .scanner import Scanner, hash_file, quarantine_file, restore_quarantined
+from .store import IOCStore
+
+
+def _data_dir(args) -> Path:
+    return Path(args.data_dir).expanduser() if getattr(args, "data_dir", None) else default_data_dir()
+
+
+def _store(args) -> IOCStore:
+    return IOCStore(db_path(_data_dir(args)))
+
+
+def _client(args) -> AbuseChClient:
+    key = resolve_api_key(getattr(args, "api_key", None), _data_dir(args))
+    if not key:
+        raise SystemExit(
+            "No abuse.ch Auth-Key configured.\n"
+            "  export ABUSECH_API_KEY=<key>   (PowerShell: $env:ABUSECH_API_KEY='<key>')\n"
+            "  or create a .env file (see .env.example), or pass --api-key.\n"
+            "Get a free key at https://auth.abuse.ch/"
+        )
+    return AbuseChClient(key, insecure_ssl=getattr(args, "insecure_ssl", False))
+
+
+def _default_roots() -> list:
+    home = Path.home()
+    roots = [home / d for d in ("Downloads", "Desktop", "Documents") if (home / d).exists()]
+    return roots or [Path.cwd()]
+
+
+def _print_feed_summary(summary: dict):
+    print("\nFeed update:")
+    for name, s in summary.get("sources", {}).items():
+        print(f"  {name:<18} fetched {s['fetched']:>7}  (db rows changed {s['db_changed_rows']})")
+    for name, err in summary.get("errors", {}).items():
+        print(f"  {name:<18} ERROR: {err}", file=sys.stderr)
+    st = summary.get("store", {})
+    print(f"  {'TOTAL':<18} {st.get('total_iocs', '?')} indicators  "
+          f"({', '.join(f'{k}={v}' for k, v in st.get('by_type', {}).items())})")
+
+
+def cmd_feed(args) -> int:
+    store = _store(args)
+    if args.import_json:
+        out = import_iocs_json(args.import_json, store)
+        print(f"Imported {out['imported']} indicators ({out['changed_rows']} db rows changed).")
+        print(f"Total indicators in DB: {store.stats()['total_iocs']}")
+        return 0
+    if args.stats:
+        print(json.dumps(store.stats(), indent=2))
+        return 0
+    if args.save_key:
+        p = save_api_key(args.save_key, _data_dir(args))
+        print(f"Saved Auth-Key {mask_key(args.save_key)} to {p} (keep this file private).")
+        return 0
+    client = _client(args)
+    summary = refresh_feed(
+        client, store,
+        threatfox_days=args.days, mb_hours=args.hours, urlhaus_limit=args.urlhaus_limit,
+        update_fplist=not args.no_fplist,
+        progress_cb=lambda m: print(f"  {m}"),
+    )
+    _print_feed_summary(summary)
+    return 1 if summary.get("errors") and not summary.get("sources") else 0
+
+
+def _do_scan(args, paths) -> int:
+    store = _store(args)
+    feed_stats = store.stats()
+    if not args.offline:
+        try:
+            client = _client(args)
+            summary = refresh_feed(
+                client, store, threatfox_days=args.feed_days, mb_hours=args.feed_hours,
+                urlhaus_limit=args.urlhaus_limit, update_fplist=not args.no_fplist,
+                progress_cb=lambda m: print(f"  {m}"),
+            )
+            _print_feed_summary(summary)
+            feed_stats = summary.get("store", store.stats())
+        except SystemExit:
+            raise
+        except Exception as e:
+            print(f"Feed update failed ({e}); scanning against local DB only.", file=sys.stderr)
+    elif store.stats()["total_iocs"] == 0:
+        print("WARNING: offline with an empty local feed — scan will match nothing.", file=sys.stderr)
+
+    scanner = Scanner(store)
+    exts = None
+    if args.extensions:
+        exts = {e.strip() for e in args.extensions.split(",") if e.strip()}
+    max_size = int(args.max_size_mb * 1024 * 1024) if args.max_size_mb else None
+
+    def progress(fp, res):
+        n = res.files_scanned + res.files_cached
+        if n % 200 == 0:
+            print(f"\r  scanned {n} files...", end="", flush=True)
+
+    result = scanner.scan_paths(
+        paths,
+        scan_processes_flag=not args.no_processes,
+        scan_network_flag=not args.no_network,
+        content_scan=args.content_scan,
+        max_file_size=max_size,
+        extensions=exts,
+        progress_cb=progress,
+    )
+    print()
+    result.feed_stats = feed_stats
+    report = build_report(result, feed_stats)
+    print(render_text(report))
+
+    out_dir = Path(args.output_dir)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    formats = {f.strip().lower() for f in (args.format or "txt,html,json").split(",")}
+    written = []
+    if "json" in formats:
+        written.append(write_json_report(report, out_dir / f"azul-report-{stamp}.json"))
+    if "html" in formats:
+        p = out_dir / f"azul-report-{stamp}.html"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(render_html(report), encoding="utf-8")
+        written.append(p)
+    if "txt" in formats:
+        p = out_dir / f"azul-report-{stamp}.txt"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(render_text(report), encoding="utf-8")
+        written.append(p)
+    for p in written:
+        print(f"Report written: {p}")
+    if args.fail_on_threat and result.threats:
+        return 2
+    return 0
+
+
+def cmd_scan(args) -> int:
+    paths = args.paths or _default_roots()
+    print(f"AZUL v{__version__} scanning: {', '.join(str(p) for p in paths)}")
+    return _do_scan(args, paths)
+
+
+def cmd_check_file(args) -> int:
+    store = _store(args)
+    path = Path(args.path)
+    if not path.is_file():
+        print(f"Not a file: {path}", file=sys.stderr)
+        return 1
+    hashes = hash_file(path)
+    print(f"File: {path} ({path.stat().st_size} bytes)")
+    for k in ("md5", "sha1", "sha256"):
+        print(f"  {k:<7} {hashes[k]}")
+    local = store.match_hashes(hashes["md5"], hashes["sha1"], hashes["sha256"])
+    if local:
+        for ioc in local:
+            print(f"LOCAL MATCH: {ioc.family} ({ioc.threat_type}, confidence {ioc.confidence}%, source {ioc.source})")
+    else:
+        print(f"Local DB: no match ({store.stats()['total_iocs']} indicators; last feed: {store.last_feed_at or 'never'}).")
+    if args.online:
+        client = _client(args)
+        found = []
+        for label, fn in (("MalwareBazaar get_info", lambda: client.malwarebazaar_get_info(hashes["sha256"])),
+                          ("ThreatFox search_hash", lambda: client.threatfox_search_hash(hashes["sha256"])),
+                          ("URLhaus payload", lambda: client.urlhaus_payload(hashes["sha256"]))):
+            try:
+                recs = fn()
+                if recs:
+                    print(f"{label}: {len(recs)} record(s)")
+                    found.extend(recs)
+            except Exception as e:
+                print(f"{label}: ERROR {e}", file=sys.stderr)
+        if not found:
+            print("Online: no abuse.ch record for this hash (hash-only lookup; file was not uploaded).")
+    return 0
+
+
+def _classify_indicator(term: str) -> str:
+    t = term.strip().lower()
+    if re.fullmatch(r"[0-9a-f]{32}", t):
+        return "md5"
+    if re.fullmatch(r"[0-9a-f]{40}", t):
+        return "sha1"
+    if re.fullmatch(r"[0-9a-f]{64}", t):
+        return "sha256"
+    if "://" in t:
+        return "url"
+    try:
+        ipaddress.ip_address(t)
+        return "ip"
+    except ValueError:
+        pass
+    if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}:\d+", t):
+        return "ip_port"
+    return "domain"
+
+
+def cmd_lookup(args) -> int:
+    store = _store(args)
+    term = args.indicator
+    itype = _classify_indicator(term)
+    print(f"Indicator: {term}  (type: {itype})")
+    local: list = []
+    if itype in ("md5", "sha1", "sha256"):
+        local = store.get_ioc(itype, term)
+    elif itype == "ip":
+        local = store.match_ip(term)
+    elif itype == "ip_port":
+        ip, _, port = term.partition(":")
+        local = store.match_ip(ip, int(port) if port.isdigit() else None)
+    elif itype == "url":
+        local = store.match_url(term)
+    else:
+        local = store.match_domain(term)
+    if local:
+        for ioc in local:
+            print(f"LOCAL MATCH: {ioc.ioc_type}={ioc.value} malware={ioc.family} "
+                  f"threat={ioc.threat_type} confidence={ioc.confidence}% source={ioc.source} "
+                  f"first_seen={ioc.first_seen} ref={ioc.reference or '-'}")
+    else:
+        print(f"Local DB: no match ({store.stats()['total_iocs']} indicators).")
+    if args.online:
+        client = _client(args)
+        if itype in ("md5", "sha1", "sha256"):
+            calls = [("ThreatFox search_hash", lambda: client.threatfox_search_hash(term)),
+                     ("MalwareBazaar get_info", lambda: client.malwarebazaar_get_info(term)),
+                     ("URLhaus payload", lambda: client.urlhaus_payload(term))]
+        elif itype == "url":
+            calls = [("ThreatFox search_ioc", lambda: client.threatfox_search_ioc(term)),
+                     ("URLhaus url", lambda: client.urlhaus_url(term))]
+        else:
+            host = term.partition(":")[0]
+            calls = [("ThreatFox search_ioc", lambda: client.threatfox_search_ioc(term))]
+            if itype in ("domain", "ip"):
+                calls.append(("URLhaus host", lambda: client.urlhaus_host(host)))
+        recs = []
+        for label, fn in calls:
+            try:
+                recs.extend(fn())
+            except Exception as e:
+                print(f"  {label}: ERROR {e}", file=sys.stderr)
+        if recs:
+            print(f"ONLINE: {len(recs)} record(s)")
+            for ioc in recs[:20]:
+                print(f"  {ioc.source}: {ioc.ioc_type}={ioc.value} malware={ioc.family} "
+                      f"threat={ioc.threat_type} confidence={ioc.confidence}% ref={ioc.reference or '-'}")
+        else:
+            print("ONLINE: no abuse.ch record found.")
+    return 0
+
+
+def cmd_monitor(args) -> int:
+    paths = args.paths or _default_roots()
+    store = _store(args)
+    client_holder = {}
+
+    def do_feed():
+        client = client_holder.get("c") or _client(args)
+        client_holder["c"] = client
+        summary = refresh_feed(client, store, threatfox_days=args.feed_days,
+                               mb_hours=args.feed_hours, urlhaus_limit=args.urlhaus_limit,
+                               progress_cb=lambda m: print(f"[feed] {m}", flush=True))
+        _print_feed_summary(summary)
+
+    if not args.offline:
+        try:
+            do_feed()
+        except Exception as e:
+            print(f"Initial feed update failed ({e}); monitoring with local DB.", file=sys.stderr)
+    scanner = Scanner(store)
+    monitor = Monitor(
+        paths, store, scanner,
+        poll_interval=args.interval, process_interval=args.process_interval,
+        feed_interval=args.feed_interval, content_scan=args.content_scan,
+        feed_refresh_cb=(None if args.offline else do_feed),
+        on_alert=lambda t: print(
+            f"\n!!! [{t.severity.upper()}] {t.title}\n    {t.indicator} malware={t.malware} "
+            f"score={t.score}\n    impact: {t.impact}", flush=True),
+        on_log=lambda m: print(m, flush=True),
+    )
+    print(f"Monitoring {', '.join(str(p) for p in paths)} — Ctrl+C to stop.")
+    print(f"  poll {args.interval}s | processes/network {args.process_interval}s | "
+          f"feed {args.feed_interval}s | feed indicators: {store.stats()['total_iocs']}")
+    import signal as _signal
+    import threading as _threading
+    stop_event = _threading.Event()
+
+    def _on_signal(signum, frame):
+        stop_event.set()
+
+    for sig in (getattr(_signal, "SIGINT", None), getattr(_signal, "SIGTERM", None),
+                getattr(_signal, "SIGBREAK", None)):
+        if sig is not None:
+            try:
+                _signal.signal(sig, _on_signal)
+            except (ValueError, OSError):
+                pass  # not main thread etc.; KeyboardInterrupt fallback below
+    monitor.start()
+    try:
+        while not stop_event.wait(0.5):
+            pass
+    except KeyboardInterrupt:
+        pass
+    finally:
+        print("\nStopping monitor...")
+        monitor.stop()
+    print(f"Monitor alerts: {len(monitor.alerts)}")
+    if monitor.alerts and args.output_dir:
+        out_dir = Path(args.output_dir)
+        from .models import ScanResult
+        res = ScanResult(started_at=monitor.alerts[0].detected_at, threats=list(monitor.alerts))
+        report = build_report(res, store.stats())
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        p = write_json_report(report, out_dir / f"azul-monitor-{stamp}.json")
+        print(f"Alert report: {p}")
+    return 0
+
+
+def cmd_quarantine(args) -> int:
+    qdir = Path(args.quarantine_dir)
+    if args.restore:
+        out = restore_quarantined(args.path)
+        print(f"Restored to {out}")
+        return 0
+    meta = quarantine_file(args.path, qdir)
+    print(f"Quarantined:\n  from: {meta['original_path']}\n  to:   {meta['quarantined_path']}\n  sha256: {meta['sha256']}")
+    print("Restore later with: azul quarantine <quarantined-path> --restore")
+    return 0
+
+
+def cmd_gui(args) -> int:
+    from .ui import main as gui_main
+    return gui_main(data_dir=_data_dir(args), api_key=getattr(args, "api_key", None))
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="azul", description="AZUL — abuse.ch threat-intelligence malware scanner")
+    p.add_argument("--api-key", default=None, help="abuse.ch Auth-Key (prefer ABUSECH_API_KEY env or .env)")
+    p.add_argument("--data-dir", default=None, help=f"data directory (default: {default_data_dir()})")
+    p.add_argument("--insecure-ssl", action="store_true", help="disable TLS verification (NOT recommended)")
+    p.add_argument("--version", action="version", version=f"AZUL {__version__}")
+    sub = p.add_subparsers(dest="command")
+
+    def common(sp):
+        sp.add_argument("--api-key", default=argparse.SUPPRESS)
+        sp.add_argument("--data-dir", default=argparse.SUPPRESS)
+        sp.add_argument("--insecure-ssl", action="store_true", default=argparse.SUPPRESS)
+
+    sp = sub.add_parser("scan", help="scan files/processes/network against the feed")
+    common(sp)
+    sp.add_argument("paths", nargs="*", help="files/dirs to scan (default: Downloads, Desktop, Documents)")
+    sp.add_argument("--offline", action="store_true", help="do not update the feed; use local DB only")
+    sp.add_argument("--feed-days", type=int, default=7, help="ThreatFox lookback days (1-7)")
+    sp.add_argument("--feed-hours", type=int, default=48, help="MalwareBazaar lookback hours (1-168)")
+    sp.add_argument("--urlhaus-limit", type=int, default=1000)
+    sp.add_argument("--no-fplist", action="store_true", help="skip false-positive list update")
+    sp.add_argument("--no-processes", action="store_true")
+    sp.add_argument("--no-network", action="store_true")
+    sp.add_argument("--content-scan", action="store_true", help="also extract URLs/IPs/domains from text files")
+    sp.add_argument("--max-size-mb", type=float, default=512, help="skip files larger than this (0 = unlimited)")
+    sp.add_argument("--extensions", default=None, help="comma list, e.g. exe,dll,ps1 (default: all files)")
+    sp.add_argument("--output-dir", default="reports")
+    sp.add_argument("--format", default="txt,html,json")
+    sp.add_argument("--fail-on-threat", action="store_true", help="exit code 2 when threats found (for scripts/CI)")
+    sp.set_defaults(func=cmd_scan)
+
+    sp = sub.add_parser("feed", help="update / inspect the local threat-intel DB")
+    common(sp)
+    sp.add_argument("--days", type=int, default=7)
+    sp.add_argument("--hours", type=int, default=48)
+    sp.add_argument("--urlhaus-limit", type=int, default=1000)
+    sp.add_argument("--no-fplist", action="store_true")
+    sp.add_argument("--stats", action="store_true", help="print DB statistics as JSON and exit")
+    sp.add_argument("--import-json", default=None, help="import ThreatFox-shaped JSON (air-gapped/demo use)")
+    sp.add_argument("--save-key", default=None, metavar="KEY", help="save Auth-Key to <data-dir>/config.json and exit")
+    sp.set_defaults(func=cmd_feed)
+
+    sp = sub.add_parser("check-file", help="hash one file and match it (local DB, optionally online)")
+    common(sp)
+    sp.add_argument("path")
+    sp.add_argument("--online", action="store_true", help="query MalwareBazaar/ThreatFox/URLhaus by hash (hash only is sent)")
+    sp.set_defaults(func=cmd_check_file)
+
+    sp = sub.add_parser("lookup", help="look up a hash/IP/domain/URL indicator")
+    common(sp)
+    sp.add_argument("indicator")
+    sp.add_argument("--online", action="store_true")
+    sp.set_defaults(func=cmd_lookup)
+
+    sp = sub.add_parser("monitor", help="continuous monitoring: watch dirs, processes, network + feed")
+    common(sp)
+    sp.add_argument("paths", nargs="*")
+    sp.add_argument("--offline", action="store_true")
+    sp.add_argument("--feed-days", type=int, default=7)
+    sp.add_argument("--feed-hours", type=int, default=48)
+    sp.add_argument("--urlhaus-limit", type=int, default=1000)
+    sp.add_argument("--interval", type=float, default=10, help="directory poll seconds")
+    sp.add_argument("--process-interval", type=float, default=60)
+    sp.add_argument("--feed-interval", type=float, default=3600)
+    sp.add_argument("--content-scan", action="store_true")
+    sp.add_argument("--output-dir", default="reports")
+    sp.set_defaults(func=cmd_monitor)
+
+    sp = sub.add_parser("quarantine", help="move a file to quarantine (explicit action; AZUL never deletes)")
+    common(sp)
+    sp.add_argument("path")
+    sp.add_argument("--quarantine-dir", default=str(Path.home() / ".azul" / "quarantine"))
+    sp.add_argument("--restore", action="store_true")
+    sp.set_defaults(func=cmd_quarantine)
+
+    sp = sub.add_parser("gui", help="launch the AZUL desktop interface")
+    common(sp)
+    sp.set_defaults(func=cmd_gui)
+    return p
+
+
+def main(argv=None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    # subparser SUPPRESS defaults mean flags must be honoured on the main
+    # parser too; normalise missing attrs.
+    for attr, default in (("insecure_ssl", False), ("api_key", None), ("data_dir", None)):
+        if not hasattr(args, attr):
+            setattr(args, attr, default)
+    if not getattr(args, "command", None):
+        parser.print_help()
+        return 2
+    try:
+        return args.func(args)
+    except AbuseChError as e:
+        print(f"abuse.ch API error: {e}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\nInterrupted.", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

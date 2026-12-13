@@ -1,0 +1,4 @@
+# AZUL runs on the bare standard library. These two are optional but
+# recommended (process/network enumeration + CA bundle on Windows):
+psutil>=5.9
+certifi

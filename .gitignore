@@ -1,0 +1,11 @@
+.env
+config.json
+.azul/
+reports/
+quarantine/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+build/
+dist/

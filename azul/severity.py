@@ -1,0 +1,163 @@
+"""Threat classification: match kind + IOC confidence -> severity, impact, remediation.
+
+Scoring is deliberately transparent (0-100):
+  base by match kind, + confidence/2, + threat-type modifier, clamped.
+  >=70 high, >=40 medium, else low.
+An IOC present on the abuse.ch false-positive list is downgraded to low
+with an explanatory note rather than silently hidden.
+"""
+from __future__ import annotations
+
+BASE = {
+    "file_hash": 40,
+    "process_hash": 40,
+    "network_connection": 30,
+    "content_indicator": 15,
+}
+
+# (substring match against threat_type / malware / tags, bonus)
+MODIFIERS = [
+    ("ransom", 25),
+    ("stealer", 15),
+    ("credential", 15),
+    ("botnet_cc", 15),
+    ("c2", 15),
+    ("payload", 10),  # covers both TF "payload_delivery" and URLhaus "payload"
+    ("malware_download", 10),
+    ("dropper", 10),
+    ("loader", 10),
+    ("phishing", 5),
+    ("cc_skimming", 10),
+]
+
+IMPACT_BY_TYPE = {
+    "botnet_cc": "The host may be communicating with a botnet command-and-control server, risking remote control, data theft and further payload downloads.",
+    "payload_delivery": "This indicator is associated with malware distribution. Contact with it can lead to a download-and-execute infection chain.",
+    "payload": "This indicator is associated with malware distribution. Contact with it can lead to a download-and-execute infection chain.",
+    "malware_download": "This indicator is associated with malware distribution. Contact with it can lead to a download-and-execute infection chain.",
+    "ransomware": "Ransomware can encrypt files and demand payment. Treat as urgent: isolate, preserve evidence, and check backups before touching anything else.",
+    "stealer": "Stealer malware typically exfiltrates browser credentials, cookies, wallets and session tokens. Assume saved passwords on this machine are compromised.",
+    "phishing": "This indicator is associated with phishing. Do not enter credentials; if you already did, rotate them from a clean device.",
+    "cc_skimming": "This indicator is associated with credit-card skimming infrastructure (e.g. Magecart-style attacks).",
+}
+
+GENERIC_IMPACT = (
+    "This artefact matches a known indicator of compromise from abuse.ch threat intelligence. "
+    "Exact impact depends on the malware family; treat the match as a confirmed infection lead until disproven."
+)
+
+REMEDIATION_COMMON = [
+    "Do not run the file/process again. Disconnect from the network if the match is high severity.",
+    "Quarantine the file with AZUL (`azul quarantine <path>`) or move it into an isolated evidence folder; do not delete before noting its SHA-256.",
+    "Run a full scan with a second, independent anti-malware engine (e.g. Microsoft Defender) and review autostart entries (Task Scheduler, Run keys, Startup folder).",
+    "Change important passwords from a clean device and enable MFA, starting with email and banking.",
+]
+
+REMEDIATION_BY_TYPE = {
+    "botnet_cc": [
+        "Block the remote IP/domain at the firewall/proxy and hunt for the beaconing process.",
+        "Check for persistence (services, scheduled tasks, Run keys) created around the file's first-seen time.",
+    ],
+    "payload_delivery": [
+        "Block the URL/domain at the firewall/proxy/DNS filter.",
+        "Identify what downloaded the payload (browser history, mail gateway, PowerShell logs) and remove that entry point.",
+    ],
+    "malware_download": [
+        "Block the URL/domain at the firewall/proxy/DNS filter.",
+        "Identify what downloaded the payload (browser history, mail gateway, PowerShell logs) and remove that entry point.",
+    ],
+    "payload": [
+        "Block the URL/domain at the firewall/proxy/DNS filter.",
+        "Identify what downloaded the payload (browser history, mail gateway, PowerShell logs) and remove that entry point.",
+    ],
+    "ransomware": [
+        "Isolate the machine from the network immediately; do not pay any ransom.",
+        "Check backups (prefer offline/immutable copies) and verify restore points that predate the encryption.",
+        "Preserve a forensic image / the ransom note before remediation if the organisation requires it.",
+    ],
+    "stealer": [
+        "Rotate passwords and revoke sessions/cookies from a clean device; assume browser-stored secrets are stolen.",
+        "Check email forwarding rules and newly created accounts for attacker persistence.",
+    ],
+    "phishing": [
+        "Do not visit the URL. If credentials were entered, rotate them from a clean device and review sign-in logs.",
+    ],
+    "cc_skimming": [
+        "Take affected web properties offline for review and inspect injected scripts/tags.",
+    ],
+}
+
+
+def _modifier_points(threat_type: str, malware: str, tags: list) -> int:
+    hay = " ".join([threat_type or "", malware or "", " ".join(tags or [])]).lower()
+    pts = 0
+    for needle, bonus in MODIFIERS:
+        if needle in hay:
+            pts += bonus
+    return pts
+
+
+def _impact(threat_type: str, malware: str) -> str:
+    hay = f"{threat_type} {malware}".lower()
+    for key, text in IMPACT_BY_TYPE.items():
+        if key in hay:
+            return text
+    return GENERIC_IMPACT
+
+
+def _remediation(threat_type: str, malware: str, kind: str, is_process: bool) -> list:
+    steps = []
+    if is_process:
+        steps.append("Identify the process owner first (parent process, command line, signed path). Terminate it only if it is the malicious binary, then quarantine the executable.")
+    hay = f"{threat_type} {malware}".lower()
+    for key, extra in REMEDIATION_BY_TYPE.items():
+        if key in hay:
+            steps.extend(extra)
+            break
+    steps.extend(REMEDIATION_COMMON)
+    if kind == "network_connection":
+        steps = [
+            "Block the remote indicator at the firewall/proxy/DNS filter and re-scan for the process that opened the connection.",
+        ] + steps
+    # de-dup, preserve order
+    seen, out = set(), []
+    for s in steps:
+        if s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out
+
+
+def classify(
+    *,
+    kind: str,
+    ioc_type: str,
+    threat_type: str = "",
+    malware: str = "",
+    tags: list | None = None,
+    confidence: int = 50,
+    is_false_positive: bool = False,
+) -> tuple[str, int, str, list, list]:
+    """Return (severity, score, impact, remediation, notes)."""
+    tags = tags or []
+    score = BASE.get(kind, 20) + int(confidence or 50) // 2
+    score += _modifier_points(threat_type, malware, tags)
+
+    # Exact file-hash matches of known samples are inherently strong evidence.
+    if kind in ("file_hash", "process_hash") and ioc_type in ("md5", "sha1", "sha256"):
+        score += 10
+
+    score = max(0, min(100, score))
+    severity = "high" if score >= 70 else "medium" if score >= 40 else "low"
+
+    notes = []
+    if is_false_positive:
+        notes.append(
+            "This indicator also appears on the abuse.ch consolidated False Positive List; "
+            "severity downgraded to low — verify legitimacy before acting."
+        )
+        severity = "low"
+
+    impact = _impact(threat_type, malware)
+    remediation = _remediation(threat_type, malware, kind, kind == "process_hash")
+    return severity, score, impact, remediation, notes

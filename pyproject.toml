@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "azul-av"
+version = "1.0.0"
+description = "AZUL — abuse.ch threat-intelligence malware scanner (ThreatFox / MalwareBazaar / URLhaus / Hunting)"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+dependencies = [
+    # Optional at runtime (AZUL works without them via stdlib fallbacks),
+    # but strongly recommended: psutil for process/connection enumeration,
+    # certifi for a reliable CA bundle on Windows.
+    "psutil>=5.9",
+    "certifi",
+]
+
+[project.scripts]
+azul = "azul.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["azul*"]
