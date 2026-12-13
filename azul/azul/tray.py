@@ -14,13 +14,16 @@ from pathlib import Path
 
 try:
     import pystray
-    from PIL import Image, ImageDraw
-    TRAY_AVAILABLE = True
-except Exception:
+except Exception:  # e.g. no GUI backend on headless Linux — PIL may still work
     pystray = None
+
+try:
+    from PIL import Image, ImageDraw
+except Exception:
     Image = None
     ImageDraw = None
-    TRAY_AVAILABLE = False
+
+TRAY_AVAILABLE = pystray is not None and Image is not None
 
 
 def logo_candidates() -> list:
