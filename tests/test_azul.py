@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -623,6 +624,83 @@ class TestRuntimeDispatch(unittest.TestCase):
         cmd = self_command("gui")
         self.assertEqual(cmd[0], sys.executable)
         self.assertIn("-m", cmd)
+
+
+class TestNotifier(unittest.TestCase):
+    def test_fake_tray_icon_receives_notification(self):
+        from azul.notify import Notifier
+
+        class FakeIcon:
+            def __init__(self):
+                self.calls = []
+
+            def notify(self, message, title=None):
+                self.calls.append((title, message))
+
+        fake = FakeIcon()
+        n = Notifier(icon=fake)
+        self.assertTrue(n.notify("Title", "Body", "high"))
+        self.assertEqual(fake.calls, [("Title", "Body")])
+        self.assertEqual(n.backend, "tray")
+
+    def test_no_backend_returns_false(self):
+        from azul.notify import Notifier
+        n = Notifier()
+        n._tried_icon = True  # skip icon creation attempt
+        n._burnttoast_ok = False
+        with patch.object(sys, "platform", "win32"):
+            self.assertFalse(n.notify("T", "M"))
+
+
+class TestGuiBackground(unittest.TestCase):
+    def _make_app(self):
+        import tkinter as tk
+        from azul.ui import AzulApp
+        root = tk.Tk()
+        root.withdraw()
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        app = AzulApp(root, data_dir=Path(tmp.name))
+        return root, app, tmp
+
+    def test_close_to_tray_then_final_close(self):
+        from unittest.mock import patch
+        try:
+            root, app, tmp = self._make_app()
+        except Exception as e:
+            self.skipTest(f"no Tk display available: {e}")
+        try:
+            app.opt_background.set(True)
+            with patch.object(app, "_start_tray_icon", return_value=True):
+                app._on_close()
+            self.assertEqual(root.state(), "withdrawn")
+            app._final_close()
+        finally:
+            tmp.cleanup()
+
+    def test_tray_unavailable_confirm_dialog(self):
+        import types
+        from unittest.mock import patch
+        try:
+            root, app, tmp = self._make_app()
+        except Exception as e:
+            self.skipTest(f"no Tk display available: {e}")
+        try:
+            app.opt_background.set(True)
+            app.monitor = types.SimpleNamespace(running=True, stop=lambda timeout=5: None)
+            with patch.object(app, "_start_tray_icon", return_value=False), \
+                    patch("azul.ui.messagebox.askyesno", return_value=False):
+                app._on_close()
+            self.assertTrue(root.winfo_exists())  # user said No: still open
+            with patch.object(app, "_start_tray_icon", return_value=False), \
+                    patch("azul.ui.messagebox.askyesno", return_value=True):
+                app._on_close()
+            try:
+                alive = bool(root.winfo_exists())
+            except Exception:
+                alive = False
+            self.assertFalse(alive)
+        finally:
+            tmp.cleanup()
 
 
 class TestGuiTheme(unittest.TestCase):

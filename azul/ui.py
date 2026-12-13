@@ -21,6 +21,8 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from . import __version__, engines
+from . import tray as tray_mod
+from .notify import Notifier
 from .abusech import AbuseChClient
 from .config import db_path, mask_key, resolve_api_key, save_api_key
 from .feed import refresh_feed
@@ -62,6 +64,10 @@ class AzulApp:
         self.monitor: Monitor | None = None
         self._threats: list[Threat] = []
         self._busy = False
+        self._really_quit = False
+        self._tray_icon = None
+        self._tray_thread: threading.Thread | None = None
+        self.notifier = Notifier(log_cb=lambda m: self.q.put(("log", m)))
 
         root.title(f"AZUL v{__version__} — abuse.ch malware scanner")
         root.geometry("1180x760")
@@ -69,6 +75,8 @@ class AzulApp:
         self._build()
         self._refresh_stats()
         self.root.after(120, self._poll_queue)
+        if self.opt_background.get():
+            self._start_tray_icon()
         root.protocol("WM_DELETE_WINDOW", self._on_close)
 
     # -- theme -------------------------------------------------------------------
@@ -295,6 +303,8 @@ class AzulApp:
         self.opt_deep = tk.BooleanVar(value=False)
         ttk.Checkbutton(opt_row, text="real-time watching (monitor)", variable=self.opt_rt).pack(side="left")
         ttk.Checkbutton(opt_row, text="deep online check unknown PEs (API key)", variable=self.opt_deep).pack(side="left", padx=12)
+        self.opt_background = tk.BooleanVar(value=True)
+        ttk.Checkbutton(opt_row, text="keep running in tray when closed", variable=self.opt_background).pack(side="left", padx=12)
 
         ttk.Label(tab_threats, text="Selected threat — impact & remediation").pack(anchor="w", pady=(6, 0))
         self.detail = tk.Text(tab_threats, height=6, wrap="word", state="disabled",
@@ -683,6 +693,7 @@ class AzulApp:
                 elif kind == "threat":
                     self._add_threat_row(payload)
                     self._log(f"!!! [{payload.severity.upper()}] {payload.title}: {payload.indicator}")
+                    self._maybe_notify(payload)
                     by = {"high": 0, "medium": 0, "low": 0}
                     for t in self._threats:
                         by[t.severity] = by.get(t.severity, 0) + 1
@@ -691,6 +702,17 @@ class AzulApp:
                     self.card_vars["medium"].set(str(by.get("medium", 0)))
                     self.card_vars["low"].set(str(by.get("low", 0)))
                     self._refresh_stats()
+                elif kind == "tray_open":
+                    self.root.deiconify()
+                    self.root.lift()
+                    self.root.focus_force()
+                elif kind == "toggle_monitor":
+                    self._on_monitor_toggle()
+                elif kind == "tray_scan":
+                    if not self._busy:
+                        self._on_scan()
+                elif kind == "quit_app":
+                    self._final_close()
                 elif kind == "scan_done":
                     for t in payload.threats:
                         self._add_threat_row(t)
@@ -718,10 +740,83 @@ class AzulApp:
                     messagebox.showerror("AZUL", str(payload))
         except queue.Empty:
             pass
-        if self.root.winfo_exists():
-            self.root.after(120, self._poll_queue)
+        try:
+            if self.root.winfo_exists():
+                self.root.after(120, self._poll_queue)
+        except Exception:
+            pass  # window destroyed (quit path)
+
+    def _start_tray_icon(self) -> bool:
+        """Start the background tray icon (daemon thread). Returns success."""
+        if self._tray_icon is not None:
+            return True
+        if not tray_mod.TRAY_AVAILABLE:
+            self._log("[background] tray unavailable — install the tray extra: "
+                      "pip install 'azul-av[tray]' (background mode disabled)")
+            return False
+        try:
+            import pystray
+            menu = pystray.Menu(
+                pystray.MenuItem("Open AZUL", lambda i, it: self.q.put(("tray_open", None)),
+                                 default=True),
+                pystray.MenuItem("Toggle monitoring",
+                                 lambda i, it: self.q.put(("toggle_monitor", None)),
+                                 checked=lambda item: bool(self.monitor and self.monitor.running)),
+                pystray.MenuItem("Scan now", lambda i, it: self.q.put(("tray_scan", None))),
+                pystray.Menu.SEPARATOR,
+                pystray.MenuItem("Quit AZUL", lambda i, it: self.q.put(("quit_app", None))),
+            )
+            icon = pystray.Icon("azul", tray_mod.make_icon_image(),
+                                "AZUL — abuse.ch malware scanner", menu)
+            self._tray_icon = icon
+            self._tray_thread = threading.Thread(target=icon.run, daemon=True, name="azul-tray")
+            self._tray_thread.start()
+            self.notifier.set_icon(icon)
+            self._log("[background] tray icon active — closing the window keeps AZUL running")
+            return True
+        except Exception as e:
+            self._log(f"[background] tray icon failed to start: {e}")
+            self._tray_icon = None
+            return False
+
+    def _maybe_notify(self, t: Threat):
+        """Desktop notification for a detection: always for high severity,
+        otherwise only when the GUI window isn't focused/visible."""
+        try:
+            focused = (self.root.winfo_exists() and self.root.state() == "normal"
+                       and self.root.focus_displayof() is not None)
+        except Exception:
+            focused = False
+        if t.severity == "high" or not focused:
+            self.notifier.notify(f"[{t.severity.upper()}] {t.malware or 'Threat'} detected",
+                                 f"{t.title}\n{t.indicator}", t.severity)
 
     def _on_close(self):
+        # Window X / Alt-F4: with background mode on, hide to tray instead of
+        # quitting (monitor keeps running). Real quit = tray menu Quit, or
+        # uncheck the option and close.
+        if (not self._really_quit and getattr(self, "opt_background", None) is not None
+                and self.opt_background.get()):
+            if self._start_tray_icon():
+                self.root.withdraw()
+                self._log("[background] AZUL keeps running in the system tray — "
+                          "right-click its icon to open or quit.")
+                return
+            if self.monitor and self.monitor.running:
+                if not messagebox.askyesno(
+                        "AZUL", "Background tray mode is unavailable (install the tray extra).\n"
+                                "Stop monitoring and quit?"):
+                    return
+        self._final_close()
+
+    def _final_close(self):
+        self._really_quit = True
+        if self._tray_icon is not None:
+            try:
+                self._tray_icon.stop()
+            except Exception:
+                pass
+            self._tray_icon = None
         if self.monitor:
             self.monitor.stop(timeout=2)
         self.cancel.set()

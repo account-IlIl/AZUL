@@ -317,6 +317,19 @@ def cmd_monitor(args) -> int:
         except Exception as e:
             print(f"Initial feed update failed ({e}); monitoring with local DB.", file=sys.stderr)
     from . import engines as _engines
+    import threading as _threading
+    stop_event = _threading.Event()
+    from .notify import Notifier
+    notifier = Notifier(on_quit=lambda: stop_event.set(),
+                        log_cb=lambda m: print(m, flush=True))
+
+    def _alert(t):
+        print(f"\n!!! [{t.severity.upper()}] {t.title}\n    {t.indicator} malware={t.malware} "
+              f"score={t.score}\n    impact: {t.impact}", flush=True)
+        if not args.no_notify:
+            notifier.notify(f"[{t.severity.upper()}] {t.malware or 'Threat'} detected",
+                            f"{t.indicator}\n{t.title}", t.severity)
+
     scanner = Scanner(store)
     scanner.check_persistence = not args.no_persistence
     scanner.heuristics = not args.no_heuristics
@@ -328,17 +341,14 @@ def cmd_monitor(args) -> int:
         feed_interval=args.feed_interval, content_scan=args.content_scan,
         realtime=not args.no_realtime,
         feed_refresh_cb=(None if args.offline else do_feed),
-        on_alert=lambda t: print(
-            f"\n!!! [{t.severity.upper()}] {t.title}\n    {t.indicator} malware={t.malware} "
-            f"score={t.score}\n    impact: {t.impact}", flush=True),
+        on_alert=_alert,
         on_log=lambda m: print(m, flush=True),
     )
     print(f"Monitoring {', '.join(str(p) for p in paths)} — Ctrl+C to stop.")
     print(f"  poll {args.interval}s | processes/network {args.process_interval}s | "
           f"feed {args.feed_interval}s | feed indicators: {store.stats()['total_iocs']}")
     import signal as _signal
-    import threading as _threading
-    stop_event = _threading.Event()
+    # stop_event created above (shared with the notifier's tray Quit item)
 
     def _on_signal(signum, frame):
         stop_event.set()
@@ -575,6 +585,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--content-scan", action="store_true")
     sp.add_argument("--no-realtime", action="store_true",
                     help="use snapshot polling instead of OS real-time watching (Win: ReadDirectoryChangesW, Linux: inotify)")
+    sp.add_argument("--no-notify", action="store_true", help="disable desktop notifications for monitor alerts")
     sp.add_argument("--no-persistence", action="store_true", help="skip periodic persistence checks")
     sp.add_argument("--no-heuristics", action="store_true")
     sp.add_argument("--no-yara", action="store_true")
