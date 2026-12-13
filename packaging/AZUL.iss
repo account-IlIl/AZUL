@@ -3,7 +3,7 @@
 ; Keep MyAppVersion in sync with pyproject.toml / azul/__init__.py.
 
 #define MyAppName "AZUL"
-#define MyAppVersion "1.1.2"
+#define MyAppVersion "1.1.3"
 #define MyAppPublisher "AZUL contributors"
 #define MyAppExeName "AZUL.exe"
 
@@ -14,6 +14,7 @@ AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL=https://github.com/account-IlIl/AZUL
 DefaultDirName={autopf}\AZUL
+DefaultGroupName=AZUL
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
 OutputDir=Output
@@ -43,3 +44,13 @@ Name: "{autodesktop}\AZUL"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopico
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch AZUL"; Flags: nowait postinstall skipifsilent
+
+[InstallDelete]
+; Clean up the mis-named Start-menu shortcut created by v1.1.0-v1.1.2
+; installers (missing DefaultGroupName -> literal "(Default)" folder).
+Type: files; Name: "{commonprograms}\(Default)\AZUL.lnk"
+Type: dirifempty; Name: "{commonprograms}\(Default)"
+
+[UninstallDelete]
+Type: files; Name: "{commonprograms}\(Default)\AZUL.lnk"
+Type: dirifempty; Name: "{commonprograms}\(Default)"

@@ -40,7 +40,7 @@ jobs:
         working-directory: src
         shell: bash
         run: |
-          test "$(./dist/AZUL-CLI.exe --version)" = "AZUL 1.1.2"
+          test "$(./dist/AZUL-CLI.exe --version)" = "AZUL 1.1.3"
           ./dist/AZUL.exe --version || true
       - name: Build installer (Inno Setup)
         working-directory: src
