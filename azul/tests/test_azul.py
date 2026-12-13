@@ -998,6 +998,13 @@ class TestGuiTheme(unittest.TestCase):
                 self.assertTrue(hasattr(app, "opt_update"))
                 self.assertTrue(hasattr(app, "opt_startmin"))
                 self.assertTrue(hasattr(app, "opt_autostart"))
+                # column defaults (user-tuned proportions) + persistence roundtrip
+                self.assertEqual(int(app.tree.column("malware", "width")), 250)
+                self.assertEqual(int(app.det_tree.column("malware", "width")), 215)
+                app.tree.column("malware", width=333)
+                app._save_column_widths()
+                _saved = json.loads((app.data_dir / "ui_columns.json").read_text(encoding="utf-8"))
+                self.assertEqual(_saved["threats"]["malware"], 333)
                 app._refresh_history()
                 # clear actions: threats list + activity log
                 from azul.models import Threat as _Threat

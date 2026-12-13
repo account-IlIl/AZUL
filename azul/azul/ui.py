@@ -67,6 +67,7 @@ class AzulApp:
         if not self._single.acquire():
             raise AlreadyRunningError("AZUL GUI is already running")
         self._prefs = self._load_prefs()
+        self._col_widths = self._load_column_widths()
         self.store = IOCStore(db_path(self.data_dir))
         self.q: queue.Queue = queue.Queue()
         self.cancel = threading.Event()
@@ -345,11 +346,13 @@ class AzulApp:
 
         cols = ("severity", "malware", "type", "indicator", "confidence")
         self.tree = ttk.Treeview(tab_threats, columns=cols, show="tree headings", height=8)
-        self.tree.column("#0", width=22, minwidth=22, stretch=False)
+        self.tree.column("#0", width=30, minwidth=22, stretch=False)
         self.tree.heading("#0", text="")
-        for col, w in (("severity", 100), ("malware", 140), ("type", 125), ("indicator", 320), ("confidence", 85)):
+        for col, w in (("severity", 95), ("malware", 250), ("type", 140), ("indicator", 212), ("confidence", 85)):
             self.tree.heading(col, text=col.capitalize())
-            self.tree.column(col, width=w)
+            self.tree.column(col, width=w, stretch=(col == "indicator"))
+        self._apply_saved_widths("threats", self.tree, ("#0",) + cols)
+        self.tree.bind("<ButtonRelease-1>", lambda _e: self._save_column_widths())
         # severity row colours are set by _apply_theme() (dark/light aware)
         sb = ttk.Scrollbar(tab_threats, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
@@ -407,19 +410,23 @@ class AzulApp:
         ttk.Label(tab_hist, text="Recent scans").pack(anchor="w", pady=(8, 2))
         scan_cols = ("when", "source", "files", "processes", "threats", "duration")
         self.scan_tree = ttk.Treeview(tab_hist, columns=scan_cols, show="headings", height=5)
-        for col, w in (("when", 150), ("source", 90), ("files", 70), ("processes", 90),
-                       ("threats", 140), ("duration", 80)):
+        for col, w in (("when", 165), ("source", 105), ("files", 65), ("processes", 95),
+                       ("threats", 160), ("duration", 90)):
             self.scan_tree.heading(col, text=col.capitalize())
-            self.scan_tree.column(col, width=w)
+            self.scan_tree.column(col, width=w, stretch=(col == "duration"))
+        self._apply_saved_widths("scans", self.scan_tree, scan_cols)
+        self.scan_tree.bind("<ButtonRelease-1>", lambda _e: self._save_column_widths())
         self.scan_tree.pack(fill="x")
         ttk.Label(tab_hist, text="Recent detections").pack(anchor="w", pady=(8, 2))
         det_cols = ("when", "severity", "malware", "kind", "indicator")
         self.det_tree = ttk.Treeview(tab_hist, columns=det_cols, show="tree headings", height=7)
-        self.det_tree.column("#0", width=22, minwidth=22, stretch=False)
+        self.det_tree.column("#0", width=26, minwidth=22, stretch=False)
         self.det_tree.heading("#0", text="")
-        for col, w in (("when", 140), ("severity", 100), ("malware", 130), ("kind", 110), ("indicator", 260)):
+        for col, w in (("when", 165), ("severity", 100), ("malware", 215), ("kind", 145), ("indicator", 180)):
             self.det_tree.heading(col, text=col.capitalize())
-            self.det_tree.column(col, width=w)
+            self.det_tree.column(col, width=w, stretch=(col == "indicator"))
+        self._apply_saved_widths("detections", self.det_tree, ("#0",) + det_cols)
+        self.det_tree.bind("<ButtonRelease-1>", lambda _e: self._save_column_widths())
         det_sb = ttk.Scrollbar(tab_hist, orient="vertical", command=self.det_tree.yview)
         self.det_tree.configure(yscrollcommand=det_sb.set)
         self.det_tree.pack(fill="both", expand=True)
@@ -431,6 +438,43 @@ class AzulApp:
 
         self._apply_theme()  # dark by default; also colours the tk widgets above
         self._refresh_history()
+
+    def _load_column_widths(self) -> dict:
+        try:
+            return json.loads((self.data_dir / "ui_columns.json").read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+
+    def _apply_saved_widths(self, key, tree, cols):
+        saved = (getattr(self, "_col_widths", {}) or {}).get(key) or {}
+        for c in cols:
+            if c in saved:
+                try:
+                    tree.column(c, width=int(saved[c]))
+                except Exception:
+                    pass
+
+    def _save_column_widths(self):
+        data = {}
+        for key, attr in (("threats", "tree"), ("detections", "det_tree"), ("scans", "scan_tree")):
+            tree = getattr(self, attr, None)
+            if tree is None:
+                continue
+            try:
+                cols = {"#0": int(tree.column("#0", "width"))}
+                for c in tree["columns"]:
+                    cols[c] = int(tree.column(c, "width"))
+                data[key] = cols
+            except Exception:
+                pass
+        if data == getattr(self, "_col_widths", None):
+            return  # unchanged (plain clicks) — avoid disk writes
+        self._col_widths = data
+        try:
+            (self.data_dir / "ui_columns.json").write_text(
+                json.dumps(data, indent=2), encoding="utf-8")
+        except OSError:
+            pass
 
     def _load_prefs(self) -> dict:
         try:
@@ -1180,6 +1224,7 @@ class AzulApp:
         if (not self._really_quit and getattr(self, "opt_background", None) is not None
                 and self.opt_background.get()):
             if self._start_tray_icon():
+                self._save_column_widths()
                 self.root.withdraw()
                 self._log("[background] AZUL keeps running in the system tray — "
                           "right-click its icon to open or quit.")
@@ -1193,6 +1238,7 @@ class AzulApp:
 
     def _final_close(self):
         self._really_quit = True
+        self._save_column_widths()
         if self._tray_icon is not None:
             try:
                 self._tray_icon.stop()
