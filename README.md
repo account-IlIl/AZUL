@@ -115,6 +115,8 @@ azul gui        # or: python -m azul gui
 Add paths, tick options, **Scan now**. Threats are colour-coded
 (red/amber/green); select one for impact + remediation detail. Buttons also
 cover feed update, monitor on/off, report export and quarantine.
+The interface uses a **dark theme by default** (toggle it off in the Scan
+setup panel for the light theme).
 
 ## Development
 

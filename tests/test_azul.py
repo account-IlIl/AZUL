@@ -212,5 +212,37 @@ class TestSeverityAndConfig(unittest.TestCase):
         self.assertNotIn("secret", mask_key("abcd1234secretkey"))
 
 
+class TestGuiTheme(unittest.TestCase):
+    def test_dark_by_default_and_toggle(self):
+        try:
+            import tkinter as tk
+            from azul.ui import DARK_PALETTE, LIGHT_PALETTE, AzulApp
+            root = tk.Tk()
+        except Exception as e:  # headless CI without a display
+            self.skipTest(f"no Tk display available: {e}")
+        root.withdraw()
+        try:
+            tmpctx = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        except TypeError:  # Python < 3.10
+            tmpctx = tempfile.TemporaryDirectory()
+        with tmpctx as d:
+            app = AzulApp(root, data_dir=Path(d))
+            try:
+                # dark is the default
+                self.assertTrue(app.dark_var.get())
+                self.assertEqual(app.detail.cget("bg").lower(), DARK_PALETTE["field"])
+                self.assertEqual(root.cget("bg").lower(), DARK_PALETTE["bg"])
+                # toggle to light
+                app.dark_var.set(False)
+                app._apply_theme()
+                self.assertEqual(app.detail.cget("bg").lower(), LIGHT_PALETTE["field"])
+                # and back to dark
+                app.dark_var.set(True)
+                app._apply_theme()
+                self.assertEqual(app.detail.cget("bg").lower(), DARK_PALETTE["field"])
+            finally:
+                app._on_close()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -28,7 +28,22 @@ from .report import build_report, render_html, render_text, write_json_report
 from .scanner import Scanner, quarantine_file
 from .store import IOCStore
 
-SEV_COLORS = {"high": "#f8d7da", "medium": "#fff3cd", "low": "#e2efda"}
+# --- colour themes (dark is the default; toggle in the Scan setup panel) ---
+DARK_PALETTE = {
+    "bg": "#11151c", "panel": "#171c24", "raised": "#212a36", "field": "#0b0e13",
+    "fg": "#e8ecf1", "muted": "#9aa7b8", "accent": "#2f7df6", "accent_soft": "#1d4ed8",
+    "accent_text": "#7db3ff", "border": "#2e3947",
+    "sev": {"high": ("#571f24", "#ffb3b3"), "medium": ("#5c430f", "#ffd97a"),
+            "low": ("#274018", "#b7e39a")},
+}
+LIGHT_PALETTE = {
+    "bg": "#eef1f5", "panel": "#f5f7fa", "raised": "#e3e8ef", "field": "#ffffff",
+    "fg": "#17202b", "muted": "#52606d", "accent": "#2563eb", "accent_soft": "#1d4ed8",
+    "accent_text": "#1d4ed8", "border": "#c3ccd6",
+    "sev": {"high": ("#f8d7da", "#17202b"), "medium": ("#fff3cd", "#17202b"),
+            "low": ("#e2efda", "#17202b")},
+}
+SEV_COLORS = {k: v[0] for k, v in LIGHT_PALETTE["sev"].items()}  # backwards-compatible alias
 
 
 class AzulApp:
@@ -53,17 +68,93 @@ class AzulApp:
         self.root.after(120, self._poll_queue)
         root.protocol("WM_DELETE_WINDOW", self._on_close)
 
+    # -- theme -------------------------------------------------------------------
+    def _apply_theme(self):
+        """Apply the dark (default) or light palette to every widget."""
+        dark = bool(getattr(self, "dark_var", None) and self.dark_var.get())
+        p = DARK_PALETTE if dark else LIGHT_PALETTE
+        style = ttk.Style(self.root)
+        try:
+            style.theme_use("clam")  # fully colourable on Windows (vista ignores most colours)
+        except tk.TclError:
+            pass
+
+        def cfg(name_or_style, **kw):
+            try:
+                style.configure(name_or_style, **kw)
+            except tk.TclError:
+                pass
+
+        cfg(".", background=p["panel"], foreground=p["fg"], font=("Segoe UI", 10),
+            bordercolor=p["border"], lightcolor=p["border"], darkcolor=p["border"])
+        cfg("TFrame", background=p["panel"])
+        cfg("TLabel", background=p["panel"], foreground=p["fg"])
+        cfg("Muted.TLabel", background=p["panel"], foreground=p["muted"])
+        cfg("Accent.TLabel", background=p["panel"], foreground=p["accent_text"])
+        cfg("TLabelframe", background=p["panel"], bordercolor=p["border"])
+        cfg("TLabelframe.Label", background=p["panel"], foreground=p["fg"])
+        cfg("TButton", background=p["raised"], foreground=p["fg"], bordercolor=p["border"],
+            lightcolor=p["border"], darkcolor=p["border"], padding=(8, 3))
+        cfg("Accent.TButton", background=p["accent"], foreground="#ffffff",
+            bordercolor=p["accent"], lightcolor=p["accent"], darkcolor=p["accent"], padding=(8, 5))
+        cfg("TEntry", fieldbackground=p["field"], foreground=p["fg"], insertcolor=p["fg"],
+            bordercolor=p["border"], lightcolor=p["border"], darkcolor=p["border"])
+        cfg("TCheckbutton", background=p["panel"], foreground=p["fg"])
+        cfg("Treeview", background=p["field"], fieldbackground=p["field"], foreground=p["fg"],
+            bordercolor=p["border"], rowheight=22)
+        cfg("Treeview.Heading", background=p["raised"], foreground=p["fg"], bordercolor=p["border"],
+            font=("Segoe UI", 10, "bold"))
+        cfg("TScrollbar", background=p["raised"], troughcolor=p["field"],
+            bordercolor=p["border"], arrowcolor=p["fg"])
+        cfg("TProgressbar", background=p["accent"], troughcolor=p["field"], bordercolor=p["border"])
+        try:
+            style.map("TButton", background=[("active", p["accent_soft"]), ("pressed", p["accent"]),
+                                             ("disabled", p["raised"])],
+                      foreground=[("disabled", p["muted"])])
+            style.map("Accent.TButton", background=[("active", p["accent_soft"]),
+                                                    ("pressed", p["accent_soft"]),
+                                                    ("disabled", p["field"])],
+                      foreground=[("disabled", p["muted"]), ("active", "#ffffff")])
+            style.map("Treeview", background=[("selected", p["accent"])],
+                      foreground=[("selected", "#ffffff")])
+            style.map("Treeview.Heading", background=[("active", p["border"])])
+        except tk.TclError:
+            pass
+
+        self.root.configure(bg=p["bg"])
+        # Listbox (no -insertbackground option) vs Text widgets (caret colour)
+        if getattr(self, "paths_list", None) is not None:
+            self.paths_list.configure(bg=p["field"], fg=p["fg"],
+                                      selectbackground=p["accent"], selectforeground="#ffffff",
+                                      highlightbackground=p["border"], highlightcolor=p["border"],
+                                      relief="flat", borderwidth=0)
+        for w in (getattr(self, "detail", None), getattr(self, "log", None)):
+            if w is not None:
+                w.configure(bg=p["field"], fg=p["fg"], insertbackground=p["fg"],
+                            selectbackground=p["accent"], selectforeground="#ffffff",
+                            highlightbackground=p["border"], highlightcolor=p["border"],
+                            relief="flat", borderwidth=0)
+        if getattr(self, "paths_list", None) is not None:
+            try:
+                self.paths_list.configure(activestyle="none")
+            except tk.TclError:
+                pass
+        if getattr(self, "tree", None) is not None:
+            for sev, (bgc, fgc) in p["sev"].items():
+                self.tree.tag_configure(sev, background=bgc, foreground=fgc)
+
     # -- layout ---------------------------------------------------------------
     def _build(self):
         root = self.root
+        self.dark_var = tk.BooleanVar(value=True)  # dark mode by default
         header = ttk.Frame(root, padding=(12, 8))
         header.pack(fill="x")
-        ttk.Label(header, text="AZUL", font=("Segoe UI", 22, "bold")).pack(side="left")
+        ttk.Label(header, text="AZUL", font=("Segoe UI", 22, "bold"), style="Accent.TLabel").pack(side="left")
         ttk.Label(header, text="  abuse.ch threat-intelligence scanner",
-                  font=("Segoe UI", 10), foreground="#52606d").pack(side="left")
+                  font=("Segoe UI", 10), style="Muted.TLabel").pack(side="left")
         self.status_var = tk.StringVar(value="")
         ttk.Label(header, textvariable=self.status_var, font=("Segoe UI", 9),
-                  foreground="#1d4ed8").pack(side="right")
+                  style="Accent.TLabel").pack(side="right")
 
         body = ttk.PanedWindow(root, orient="horizontal")
         body.pack(fill="both", expand=True, padx=8, pady=4)
@@ -84,10 +175,12 @@ class AzulApp:
                         command=lambda: self.key_entry.config(show="" if self.show_var.get() else "*")).pack(side="left")
         self.remember_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(left, text="remember key on this machine", variable=self.remember_var).pack(anchor="w")
-        ttk.Label(left, text="Get a free key: https://auth.abuse.ch/", foreground="#52606d").pack(anchor="w", pady=(0, 8))
+        ttk.Checkbutton(left, text="dark mode", variable=self.dark_var,
+                        command=self._apply_theme).pack(anchor="w", pady=(2, 0))
+        ttk.Label(left, text="Get a free key: https://auth.abuse.ch/", style="Muted.TLabel").pack(anchor="w", pady=(0, 8))
 
         ttk.Label(left, text="Paths to scan").pack(anchor="w")
-        self.paths_list = tk.Listbox(left, height=7, selectmode="extended")
+        self.paths_list = tk.Listbox(left, height=4, selectmode="extended")
         self.paths_list.pack(fill="x", pady=(2, 4))
         for p in self._default_paths():
             self.paths_list.insert("end", str(p))
@@ -107,8 +200,8 @@ class AzulApp:
                            (self.opt_content, "scan text-file content for IoCs")):
             ttk.Checkbutton(left, text=label, variable=var).pack(anchor="w", pady=(6, 0))
 
-        self.scan_btn = ttk.Button(left, text="▶  Scan now", command=self._on_scan)
-        self.scan_btn.pack(fill="x", pady=(14, 4))
+        self.scan_btn = ttk.Button(left, text="▶  Scan now", command=self._on_scan, style="Accent.TButton")
+        self.scan_btn.pack(fill="x", pady=(8, 4))
         self.cancel_btn = ttk.Button(left, text="■  Cancel", command=self._on_cancel, state="disabled")
         self.cancel_btn.pack(fill="x")
         self.feed_btn = ttk.Button(left, text="Update threat feed", command=self._on_feed)
@@ -122,9 +215,9 @@ class AzulApp:
         self.quar_btn.pack(fill="x", pady=(4, 0))
 
         self.progress = ttk.Progressbar(left, mode="indeterminate")
-        self.progress.pack(fill="x", pady=(12, 0))
+        self.progress.pack(fill="x", pady=(8, 0))
         ttk.Label(left, text="AZUL never deletes files automatically.\nQuarantine is always an explicit action.",
-                  foreground="#52606d", justify="left").pack(anchor="w", pady=(8, 0))
+                  style="Muted.TLabel", justify="left").pack(anchor="w", pady=(8, 0))
 
         cards = ttk.Frame(right)
         cards.pack(fill="x")
@@ -138,13 +231,11 @@ class AzulApp:
             self.card_vars[key] = v
 
         cols = ("severity", "malware", "type", "indicator", "confidence")
-        self.tree = ttk.Treeview(right, columns=cols, show="headings", height=12)
-        for col, w in (("severity", 80), ("malware", 170), ("type", 130), ("indicator", 380), ("confidence", 90)):
+        self.tree = ttk.Treeview(right, columns=cols, show="headings", height=9)
+        for col, w in (("severity", 75), ("malware", 155), ("type", 125), ("indicator", 330), ("confidence", 85)):
             self.tree.heading(col, text=col.capitalize())
             self.tree.column(col, width=w)
-        self.tree.tag_configure("high", background=SEV_COLORS["high"])
-        self.tree.tag_configure("medium", background=SEV_COLORS["medium"])
-        self.tree.tag_configure("low", background=SEV_COLORS["low"])
+        # severity row colours are set by _apply_theme() (dark/light aware)
         sb = ttk.Scrollbar(right, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(fill="both", expand=True, pady=(8, 0))
@@ -155,8 +246,9 @@ class AzulApp:
                               font=("Segoe UI", 9))
         self.detail.pack(fill="x")
         ttk.Label(right, text="Activity log").pack(anchor="w", pady=(6, 0))
-        self.log = tk.Text(right, height=7, wrap="word", state="disabled", font=("Consolas", 9))
+        self.log = tk.Text(right, height=5, wrap="word", state="disabled", font=("Consolas", 9))
         self.log.pack(fill="both", expand=True, pady=(0, 6))
+        self._apply_theme()  # dark by default; also colours the tk widgets above
 
     def _default_paths(self):
         home = Path.home()
