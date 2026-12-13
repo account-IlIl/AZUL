@@ -63,6 +63,7 @@ common = dict(
     codesign_identity=None,
     entitlements_file=None,
     icon=os.path.join(SPECPATH, "azul.ico"),
+    version=os.path.join(SPECPATH, "version_info.txt"),
 )
 
 # GUI-first binary: windowed bootloader (never shows a console window).

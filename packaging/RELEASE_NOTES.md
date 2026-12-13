@@ -1,9 +1,15 @@
 <!-- Release notes source of truth (used by .github/workflows/release.yml).
      Update the version heading + "What's new" section for each release. -->
 
-# AZUL v1.3.0
+# AZUL v1.3.1
 
 AZUL is a Windows malware scanner powered by live [abuse.ch](https://hunting.abuse.ch/api/) threat intelligence (ThreatFox, MalwareBazaar, URLhaus, plus the Hunting false-positive list) — this release is the current, cumulative build.
+
+## 🔧 What's new in v1.3.1
+
+- **Installer cleanup** — Programs & Features now lists the app simply as “AZUL” (previously “AZUL version …” from Inno's default `AppVerName`), with proper version/company metadata on both the setup and the exes
+- **Upgrades reliably replace a running tray instance** — setup now force-closes a background AZUL that would previously intercept the close request and keep the old binary locked
+- **Icon cache refresh** after install, so the new shield logo shows in Start menu / taskbar / Apps immediately instead of a stale cached icon
 
 ## 🆕 What's new in v1.3.0
 
