@@ -1,9 +1,13 @@
 <!-- Release notes source of truth (used by .github/workflows/release.yml).
      Update the version heading + "What's new" section for each release. -->
 
-# AZUL v1.3.6
+# AZUL v1.3.7
 
 AZUL is a Windows malware scanner powered by live [abuse.ch](https://hunting.abuse.ch/api/) threat intelligence (ThreatFox, MalwareBazaar, URLhaus, plus the Hunting false-positive list) — this release is the current, cumulative build.
+
+## 📁 What's new in v1.3.7
+
+- **Reports now export to `~/.azul/reports` by default** — previously they went to `./reports` relative to wherever the app was launched from (and the installed GUI could fail silently trying to write under `Program Files`). Explicit `--output-dir` still overrides; export failures are now shown instead of silent
 
 ## ✍️ What's new in v1.3.6
 

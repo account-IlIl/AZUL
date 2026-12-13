@@ -24,7 +24,7 @@ from pathlib import Path
 
 from . import __version__
 from .abusech import AbuseChClient, AbuseChError
-from .config import db_path, default_data_dir, mask_key, resolve_api_key, save_api_key
+from .config import db_path, default_data_dir, mask_key, reports_dir, resolve_api_key, save_api_key
 from .feed import import_iocs_json, refresh_feed
 from .models import utcnow_iso
 from .severity import severity_label
@@ -163,7 +163,7 @@ def _do_scan(args, paths) -> int:
     else:
         print(render_text(report))
 
-    out_dir = Path(args.output_dir)
+    out_dir = Path(args.output_dir) if args.output_dir else reports_dir(_data_dir(args))
     stamp = time.strftime("%Y%m%d-%H%M%S")
     formats = {f.strip().lower() for f in (args.format or "txt,html,json").split(",")}
     written = []
@@ -377,8 +377,8 @@ def cmd_monitor(args) -> int:
         print("\nStopping monitor...")
         monitor.stop()
     print(f"Monitor alerts: {len(monitor.alerts)}")
-    if monitor.alerts and args.output_dir:
-        out_dir = Path(args.output_dir)
+    if monitor.alerts:
+        out_dir = Path(args.output_dir) if args.output_dir else reports_dir(_data_dir(args))
         from .models import ScanResult
         res = ScanResult(started_at=monitor.alerts[0].detected_at, threats=list(monitor.alerts))
         report = build_report(res, store.stats())
@@ -629,7 +629,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--content-scan", action="store_true", help="also extract URLs/IPs/domains from text files")
     sp.add_argument("--max-size-mb", type=float, default=512, help="skip files larger than this (0 = unlimited)")
     sp.add_argument("--extensions", default=None, help="comma list, e.g. exe,dll,ps1 (default: all files)")
-    sp.add_argument("--output-dir", default="reports")
+    sp.add_argument("--output-dir", default=None,
+                    help="report output directory (default: ~/.azul/reports)")
     sp.add_argument("--format", default="txt,html,json")
     sp.add_argument("--fail-on-threat", action="store_true", help="exit code 2 when threats found (for scripts/CI)")
     sp.add_argument("--no-persistence", action="store_true", help="skip autostart/persistence hunting")
@@ -686,7 +687,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--no-heuristics", action="store_true")
     sp.add_argument("--no-yara", action="store_true")
     sp.add_argument("--yara-rules", default=None)
-    sp.add_argument("--output-dir", default="reports")
+    sp.add_argument("--output-dir", default=None,
+                    help="report output directory (default: ~/.azul/reports)")
     sp.set_defaults(func=cmd_monitor)
 
     sp = sub.add_parser("quarantine", help="move a file to quarantine (explicit action; AZUL never deletes)")

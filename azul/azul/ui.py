@@ -621,15 +621,20 @@ class AzulApp:
         from .models import ScanResult
         res = ScanResult(roots=self._paths(), threats=list(self._threats))
         report = build_report(res, self.store.stats())
-        out_dir = Path("reports")
+        out_dir = self.data_dir / "reports"
         stamp = time.strftime("%Y%m%d-%H%M%S")
-        paths = [write_json_report(report, out_dir / f"azul-report-{stamp}.json")]
-        for name, content in ((f"azul-report-{stamp}.html", render_html(report)),
-                              (f"azul-report-{stamp}.txt", render_text(report))):
-            p = out_dir / name
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(content, encoding="utf-8")
-            paths.append(p)
+        try:
+            paths = [write_json_report(report, out_dir / f"azul-report-{stamp}.json")]
+            for name, content in ((f"azul-report-{stamp}.html", render_html(report)),
+                                  (f"azul-report-{stamp}.txt", render_text(report))):
+                p = out_dir / name
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(content, encoding="utf-8")
+                paths.append(p)
+        except Exception as e:
+            self._log(f"[export] failed: {e}")
+            messagebox.showerror("AZUL", f"Could not write reports to {out_dir}:\n{e}")
+            return
         self._log("Reports written: " + ", ".join(str(p) for p in paths))
         messagebox.showinfo("AZUL", "Reports written:\n" + "\n".join(str(p) for p in paths))
 

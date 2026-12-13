@@ -935,6 +935,29 @@ class TestSelfExclusion(unittest.TestCase):
             store.close()
 
 
+class TestReportsDir(unittest.TestCase):
+    def test_reports_dir_under_data_dir(self):
+        from azul.config import reports_dir
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            self.assertEqual(reports_dir(Path(d)), Path(d) / "reports")
+
+    def test_gui_export_writes_under_data_dir(self):
+        try:
+            root, app, tmp = TestGuiBackground._make_app(self)
+        except Exception as e:
+            self.skipTest(f"no Tk display available: {e}")
+        try:
+            with patch("azul.ui.messagebox.askyesno", return_value=True), \
+                    patch("azul.ui.messagebox.showinfo"):
+                app._on_export()
+            written = list((app.data_dir / "reports").glob("*.html"))
+            self.assertTrue(written, "export should land in <data-dir>/reports")
+            self.assertTrue(list((app.data_dir / "reports").glob("*.json")))
+        finally:
+            app._final_close()
+            tmp.cleanup()
+
+
 class TestGuiTheme(unittest.TestCase):
     def test_dark_by_default_and_toggle(self):
         try:

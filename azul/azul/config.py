@@ -93,3 +93,9 @@ def save_api_key(key: str, data_dir: Path | None = None) -> Path:
 
 def db_path(data_dir: Path | None = None) -> Path:
     return (data_dir or default_data_dir()) / "azul.db"
+
+
+def reports_dir(data_dir: Path | None = None) -> Path:
+    """Default report export location: <data-dir>/reports (i.e. ~/.azul/reports),
+    independent of the current working directory the app was launched from."""
+    return (data_dir or default_data_dir()) / "reports"
