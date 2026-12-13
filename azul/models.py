@@ -136,6 +136,9 @@ class ScanResult:
     processes_scanned: int = 0
     connections_scanned: int = 0
     content_files_scanned: int = 0
+    persistence_entries_scanned: int = 0
+    yara_files_scanned: int = 0
+    clamav_files_flagged: int = 0
     threats: list = field(default_factory=list)  # list[Threat]
     errors: list = field(default_factory=list)  # list[str]
     roots: list = field(default_factory=list)
@@ -154,6 +157,9 @@ class ScanResult:
             "processes_scanned": self.processes_scanned,
             "connections_scanned": self.connections_scanned,
             "content_files_scanned": self.content_files_scanned,
+            "persistence_entries_scanned": self.persistence_entries_scanned,
+            "yara_files_scanned": self.yara_files_scanned,
+            "clamav_files_flagged": self.clamav_files_flagged,
             "roots": list(self.roots),
             "feed_stats": dict(self.feed_stats),
             "threat_count": len(self.threats),

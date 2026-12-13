@@ -13,6 +13,11 @@ BASE = {
     "process_hash": 40,
     "network_connection": 30,
     "content_indicator": 15,
+    "persistence": 35,
+    "persistence_hash": 45,
+    "unsigned_executable": 10,
+    "yara_match": 35,
+    "clamav_match": 35,
 }
 
 # (substring match against threat_type / malware / tags, bonus)
@@ -39,6 +44,10 @@ IMPACT_BY_TYPE = {
     "stealer": "Stealer malware typically exfiltrates browser credentials, cookies, wallets and session tokens. Assume saved passwords on this machine are compromised.",
     "phishing": "This indicator is associated with phishing. Do not enter credentials; if you already did, rotate them from a clean device.",
     "cc_skimming": "This indicator is associated with credit-card skimming infrastructure (e.g. Magecart-style attacks).",
+    "persistence": "This entry launches a program automatically at logon or boot. Persistence is how malware survives reboots — a hostile entry here means continued execution until it is removed.",
+    "unsigned": "Heuristic: an unsigned executable in a user-writable location. This alone does not prove maliciousness — many legitimate portable/dev tools are unsigned.",
+    "yara": "Heuristic YARA rule match against file content — a pattern-based lead that can false-positive on admin/developer scripts. Corroborate before acting.",
+    "clamav": "Independent ClamAV signature match. Treat with the same seriousness as a hash detection until a second engine clears it.",
 }
 
 GENERIC_IMPACT = (
@@ -84,6 +93,19 @@ REMEDIATION_BY_TYPE = {
     ],
     "cc_skimming": [
         "Take affected web properties offline for review and inspect injected scripts/tags.",
+    ],
+    "persistence": [
+        "Verify the entry (Autoruns, Task Scheduler, services.msc, registry Run keys). If unrecognised, remove/disable it and quarantine its target file.",
+        "Check neighbouring entries created around the same time for a persistence cluster.",
+    ],
+    "unsigned": [
+        "Verify the publisher and original download source. If unrecognised, quarantine the file and re-scan with a second engine.",
+    ],
+    "yara": [
+        "Inspect the flagged file manually (scripts: open in a text editor) and judge it against the rule description before quarantining.",
+    ],
+    "clamav": [
+        "Quarantine the file, then confirm with a second independent engine before any cleanup.",
     ],
 }
 

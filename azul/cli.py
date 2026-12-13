@@ -114,7 +114,14 @@ def _do_scan(args, paths) -> int:
     elif store.stats()["total_iocs"] == 0:
         print("WARNING: offline with an empty local feed — scan will match nothing.", file=sys.stderr)
 
+    from . import engines as _engines
     scanner = Scanner(store)
+    scanner.check_persistence = not args.no_persistence
+    scanner.heuristics = not args.no_heuristics
+    scanner.yara_enabled = (not args.no_yara) and _engines.YARA_AVAILABLE
+    scanner.yara_dirs = [args.yara_rules] if args.yara_rules else None
+    scanner.clamav_enabled = bool(args.clamav)
+    scanner.clamav_path = args.clamav_path
     exts = None
     if args.extensions:
         exts = {e.strip() for e in args.extensions.split(",") if e.strip()}
@@ -133,11 +140,23 @@ def _do_scan(args, paths) -> int:
         max_file_size=max_size,
         extensions=exts,
         progress_cb=progress,
+        persistence_flag=scanner.check_persistence,
+        heuristics_flag=scanner.heuristics,
+        yara_flag=scanner.yara_enabled,
+        clamav_flag=scanner.clamav_enabled,
+        workers=args.workers,
     )
     print()
     result.feed_stats = feed_stats
+    try:
+        store.record_scan(result, source="cli scan")
+    except Exception as e:
+        print(f"(history record failed: {e})", file=sys.stderr)
     report = build_report(result, feed_stats)
-    print(render_text(report))
+    if getattr(args, "json", False):
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        print(render_text(report))
 
     out_dir = Path(args.output_dir)
     stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -294,7 +313,12 @@ def cmd_monitor(args) -> int:
             do_feed()
         except Exception as e:
             print(f"Initial feed update failed ({e}); monitoring with local DB.", file=sys.stderr)
+    from . import engines as _engines
     scanner = Scanner(store)
+    scanner.check_persistence = not args.no_persistence
+    scanner.heuristics = not args.no_heuristics
+    scanner.yara_enabled = (not args.no_yara) and _engines.YARA_AVAILABLE
+    scanner.yara_dirs = [args.yara_rules] if args.yara_rules else None
     monitor = Monitor(
         paths, store, scanner,
         poll_interval=args.interval, process_interval=args.process_interval,
@@ -343,8 +367,43 @@ def cmd_monitor(args) -> int:
     return 0
 
 
+def cmd_history(args) -> int:
+    store = _store(args)
+    if args.json:
+        print(json.dumps({"stats": store.detection_stats(), "scans": store.list_scans(args.limit),
+                          "detections": store.recent_detections(args.limit)}, indent=2))
+        return 0
+    st = store.detection_stats()
+    print(f"Scans recorded: {st['total_scans']}  Detections: {st['total_detections']} "
+          f"(last 30d: {st['detections_last_30d']}, by severity: {st['by_severity']})")
+    if st["top_malware_detected"]:
+        print("Top detected malware: " + ", ".join(
+            f"{m['name']} ({m['count']})" for m in st["top_malware_detected"]))
+    print("\nRecent scans:")
+    for s in store.list_scans(args.limit):
+        print(f"  #{s['id']} [{s['finished_at'] or s['started_at']}] {s['source']} "
+              f"files={s['files_scanned']} proc={s['processes_scanned']} "
+              f"threats={s['threats_total']} (H{s['threats_high']}/M{s['threats_medium']}/L{s['threats_low']}) "
+              f"{s['duration_seconds']}s roots={', '.join(json.loads(s['roots'] or '[]'))}")
+    print("\nRecent detections:")
+    for d in store.recent_detections(args.limit):
+        print(f"  [{d['detected_at']}] [{(d['severity'] or '').upper()}] {d['kind']} "
+              f"{d['malware'] or '?'} :: {d['indicator']}")
+    return 0
+
+
 def cmd_quarantine(args) -> int:
     qdir = Path(args.quarantine_dir)
+    if getattr(args, "list_entries", False):
+        from .scanner import list_quarantine_entries
+        entries = list_quarantine_entries(qdir)
+        if not entries:
+            print(f"(quarantine is empty: {qdir})")
+        for e in entries:
+            print(f"{e.get('quarantined_at', '?')}  sha256={e.get('sha256', '?')[:16]}…  "
+                  f"{'<missing>' if not e.get('exists') else ''}\n"
+                  f"  from: {e.get('original_path')}\n  to:   {e.get('quarantined_path')}")
+        return 0
     if args.restore:
         out = restore_quarantined(args.path)
         print(f"Restored to {out}")
@@ -389,6 +448,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--output-dir", default="reports")
     sp.add_argument("--format", default="txt,html,json")
     sp.add_argument("--fail-on-threat", action="store_true", help="exit code 2 when threats found (for scripts/CI)")
+    sp.add_argument("--no-persistence", action="store_true", help="skip autostart/persistence hunting")
+    sp.add_argument("--no-heuristics", action="store_true", help="skip unsigned-executable heuristic")
+    sp.add_argument("--no-yara", action="store_true", help="disable YARA (auto-on when yara-python installed)")
+    sp.add_argument("--yara-rules", default=None, help="extra YARA rules file/dir (default: bundled rules/ + ~/.azul/rules)")
+    sp.add_argument("--clamav", action="store_true", help="also run clamscan if installed (secondary engine)")
+    sp.add_argument("--clamav-path", default=None, help="explicit clamscan binary path")
+    sp.add_argument("--workers", type=int, default=4, help="parallel hashing workers (1 = sequential)")
+    sp.add_argument("--json", action="store_true", help="print the JSON report to stdout (files still written per --format)")
     sp.set_defaults(func=cmd_scan)
 
     sp = sub.add_parser("feed", help="update / inspect the local threat-intel DB")
@@ -425,6 +492,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--process-interval", type=float, default=60)
     sp.add_argument("--feed-interval", type=float, default=3600)
     sp.add_argument("--content-scan", action="store_true")
+    sp.add_argument("--no-persistence", action="store_true", help="skip periodic persistence checks")
+    sp.add_argument("--no-heuristics", action="store_true")
+    sp.add_argument("--no-yara", action="store_true")
+    sp.add_argument("--yara-rules", default=None)
     sp.add_argument("--output-dir", default="reports")
     sp.set_defaults(func=cmd_monitor)
 
@@ -433,7 +504,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("path")
     sp.add_argument("--quarantine-dir", default=str(Path.home() / ".azul" / "quarantine"))
     sp.add_argument("--restore", action="store_true")
+    sp.add_argument("--list", dest="list_entries", action="store_true", help="list quarantined files and exit")
     sp.set_defaults(func=cmd_quarantine)
+
+    sp = sub.add_parser("history", help="show recorded scan history + recent detections")
+    common(sp)
+    sp.add_argument("--limit", type=int, default=20)
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_history)
 
     sp = sub.add_parser("gui", help="launch the AZUL desktop interface")
     common(sp)

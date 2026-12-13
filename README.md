@@ -67,12 +67,13 @@ python azul.py gui
 
 | Command | What it does |
 |---|---|
-| `azul scan [paths…]` | Update feed (unless `--offline`), hash files, check processes + network connections, write reports to `reports/` (`--format txt,html,json`). `--content-scan` also extracts URLs/IPs/domains from text files. `--fail-on-threat` exits 2 on detections (CI/scripts). |
+| `azul scan [paths…]` | Update feed (unless `--offline`), hash files (parallel, `--workers`), check processes + network connections, hunt persistence points and flag unsigned executables (disable with `--no-persistence`/`--no-heuristics`), run YARA when installed (`--no-yara` to skip, `--yara-rules` for extra rules) and ClamAV with `--clamav`. Writes reports to `reports/` and records history. `--content-scan` also extracts URLs/IPs/domains from text files. `--json` prints the report to stdout; `--fail-on-threat` exits 2 on detections (CI/scripts). |
 | `azul feed` | Refresh ThreatFox (7d) + MalwareBazaar (48h) + URLhaus recent + Hunting FP list into the local DB. `--stats` prints DB statistics; `--import-json file.json` imports ThreatFox-shaped JSON (air-gapped/demo). |
 | `azul check-file <path> [--online]` | Hash one file; match locally, optionally query MalwareBazaar/ThreatFox/URLhaus by hash (only the hash leaves the machine — never the file). |
 | `azul lookup <hash\|ip\|domain\|url> [--online]` | Look up one indicator locally / online. |
-| `azul monitor [paths…]` | Continuous monitoring: poll watched dirs (default 10s), recheck processes/network (60s), refresh feed hourly and re-match cached file hashes against new IoCs. Ctrl+C stops and can write an alert report. |
-| `azul quarantine <file>` | Move a file to `~/.azul/quarantine/` with a JSON sidecar (hash-verified before/after). `--restore` reverses it. |
+| `azul monitor [paths…]` | Continuous monitoring: poll watched dirs (default 10s), recheck processes/network/persistence (60s), refresh feed hourly and re-match cached file hashes against new IoCs. Alerts persist to history. Ctrl+C stops and can write an alert report. |
+| `azul quarantine <file>` | Move a file to `~/.azul/quarantine/` with a JSON sidecar (hash-verified before/after). `--restore` reverses it; `--list` shows quarantined files. |
+| `azul history [--json]` | Show recorded scans/detections from the local DB (CLI scans, GUI scans and monitor alerts are all recorded, de-duplicated). |
 | `azul gui` | Desktop interface (Tkinter): paths, options, live log, colour-coded threat table, detail pane, export, quarantine, monitor toggle. |
 
 ## Severity scoring (transparent, `azul/severity.py`)
@@ -114,7 +115,9 @@ azul gui        # or: python -m azul gui
 
 Add paths, tick options, **Scan now**. Threats are colour-coded
 (red/amber/green); select one for impact + remediation detail. Buttons also
-cover feed update, monitor on/off, report export and quarantine.
+cover feed update, monitor on/off, report export, quarantine, **killing a
+malicious process** (identity-checked) and a **quarantine manager**
+(restore/purge). The **History tab** shows recorded scans and detections.
 The interface uses a **dark theme by default** (toggle it off in the Scan
 setup panel for the light theme).
 
@@ -126,7 +129,11 @@ python -m unittest discover -s tests   # 13 offline tests, no key needed
 
 Stdlib-only core; `psutil` (process/connection enumeration) and `certifi`
 (CA bundle — stock Windows Python often lacks a usable CA path) are the
-only optional dependencies, with fallbacks when absent.
+only core dependencies, with fallbacks when absent. Install the optional
+YARA engine with `pip install -e ".[engines]"`, and ClamAV works from any
+`clamscan` on PATH (`azul scan --clamav`). Heuristic detections (unsigned
+executables, persistence leads, YARA/ClamAV) are clearly labelled as such —
+they are leads to verify, not IoC verdicts.
 
 ## Layout
 
@@ -135,13 +142,19 @@ azul/
   abusech.py   client: ThreatFox / MalwareBazaar / URLhaus / Hunting fplist
   config.py    Auth-Key resolution (env → .env → config.json), masking
   feed.py      refresh orchestration + JSON import
-  store.py     SQLite IoC store, FP list, file-hash cache, trends/stats
-  scanner.py   file hashing, process/network enumeration, content scan, quarantine
+  store.py     SQLite IoC store, FP list, file-hash cache, scan history, trends/stats
+  scanner.py   file hashing (parallel), process/network enumeration, content scan,
+               persistence + unsigned-exe heuristics, quarantine, process termination
+  heuristics.py  target extraction, user-writable checks, Authenticode batch,
+                 masquerade/interpreter-abuse heuristics (pure logic)
+  persistence.py autostart enumeration: Run keys, Startup, tasks, services (Win);
+                 .desktop/systemd user units (Linux); LaunchAgents (macOS)
+  engines.py   optional YARA (yara-python, rules in azul/rules/) + ClamAV bridge
   severity.py  score → low/medium/high + impact/remediation text
   report.py    JSON/text/HTML reports + trend-based security suggestions
-  monitor.py   polling watcher (dirs, processes, network, feed cadence)
+  monitor.py   polling watcher (dirs, processes, network, persistence, feed cadence)
   cli.py  ui.py
-tests/test_azul.py
+tests/test_azul.py        (.github/workflows/tests.yml runs them on Win/Linux)
 ```
 
 MIT licensed. Not affiliated with abuse.ch / Spamhaus.

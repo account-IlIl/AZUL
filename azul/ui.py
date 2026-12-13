@@ -11,6 +11,8 @@ thread through a queue polled with `after()`.
 """
 from __future__ import annotations
 
+import json
+import os
 import queue
 import threading
 import time
@@ -18,14 +20,15 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from . import __version__
+from . import __version__, engines
 from .abusech import AbuseChClient
 from .config import db_path, mask_key, resolve_api_key, save_api_key
 from .feed import refresh_feed
 from .models import Threat, utcnow_iso
 from .monitor import Monitor
 from .report import build_report, render_html, render_text, write_json_report
-from .scanner import Scanner, quarantine_file
+from .scanner import (Scanner, hash_file, list_quarantine_entries, quarantine_file,
+                      restore_quarantined, terminate_process)
 from .store import IOCStore
 
 # --- colour themes (dark is the default; toggle in the Scan setup panel) ---
@@ -107,6 +110,9 @@ class AzulApp:
         cfg("TScrollbar", background=p["raised"], troughcolor=p["field"],
             bordercolor=p["border"], arrowcolor=p["fg"])
         cfg("TProgressbar", background=p["accent"], troughcolor=p["field"], bordercolor=p["border"])
+        cfg("TNotebook", background=p["bg"], bordercolor=p["border"])
+        cfg("TNotebook.Tab", background=p["raised"], foreground=p["fg"], bordercolor=p["border"],
+            padding=(12, 4))
         try:
             style.map("TButton", background=[("active", p["accent_soft"]), ("pressed", p["accent"]),
                                              ("disabled", p["raised"])],
@@ -118,6 +124,10 @@ class AzulApp:
             style.map("Treeview", background=[("selected", p["accent"])],
                       foreground=[("selected", "#ffffff")])
             style.map("Treeview.Heading", background=[("active", p["border"])])
+            style.map("TNotebook.Tab", background=[("selected", p["panel"])],
+                      foreground=[("selected", p["accent_text"])])
+            style.map("TCheckbutton", background=[("disabled", p["panel"])],
+                      foreground=[("disabled", p["muted"])])
         except tk.TclError:
             pass
 
@@ -139,9 +149,14 @@ class AzulApp:
                 self.paths_list.configure(activestyle="none")
             except tk.TclError:
                 pass
-        if getattr(self, "tree", None) is not None:
-            for sev, (bgc, fgc) in p["sev"].items():
-                self.tree.tag_configure(sev, background=bgc, foreground=fgc)
+        for tree_attr in ("tree", "det_tree"):
+            tree = getattr(self, tree_attr, None)
+            if tree is not None:
+                for sev, (bgc, fgc) in p["sev"].items():
+                    try:
+                        tree.tag_configure(sev, background=bgc, foreground=fgc)
+                    except tk.TclError:
+                        pass
 
     # -- layout ---------------------------------------------------------------
     def _build(self):
@@ -177,10 +192,10 @@ class AzulApp:
         ttk.Checkbutton(left, text="remember key on this machine", variable=self.remember_var).pack(anchor="w")
         ttk.Checkbutton(left, text="dark mode", variable=self.dark_var,
                         command=self._apply_theme).pack(anchor="w", pady=(2, 0))
-        ttk.Label(left, text="Get a free key: https://auth.abuse.ch/", style="Muted.TLabel").pack(anchor="w", pady=(0, 8))
+        ttk.Label(left, text="Get a free key: https://auth.abuse.ch/", style="Muted.TLabel").pack(anchor="w", pady=(0, 4))
 
         ttk.Label(left, text="Paths to scan").pack(anchor="w")
-        self.paths_list = tk.Listbox(left, height=4, selectmode="extended")
+        self.paths_list = tk.Listbox(left, height=3, selectmode="extended")
         self.paths_list.pack(fill="x", pady=(2, 4))
         for p in self._default_paths():
             self.paths_list.insert("end", str(p))
@@ -198,26 +213,43 @@ class AzulApp:
                            (self.opt_proc, "scan running processes"),
                            (self.opt_net, "check network connections"),
                            (self.opt_content, "scan text-file content for IoCs")):
-            ttk.Checkbutton(left, text=label, variable=var).pack(anchor="w", pady=(6, 0))
+            ttk.Checkbutton(left, text=label, variable=var).pack(anchor="w", pady=(3, 0))
+
+        self.opt_persist = tk.BooleanVar(value=True)
+        self.opt_heur = tk.BooleanVar(value=True)
+        self.opt_yara = tk.BooleanVar(value=engines.YARA_AVAILABLE)
+        self.opt_clamav = tk.BooleanVar(value=False)
+        ttk.Checkbutton(left, text="check persistence points", variable=self.opt_persist).pack(anchor="w", pady=(3, 0))
+        ttk.Checkbutton(left, text="flag unsigned executables (heuristic)", variable=self.opt_heur).pack(anchor="w", pady=(3, 0))
+        yara_label = "YARA rules (heuristic)" + ("" if engines.YARA_AVAILABLE else " — install: pip install 'azul-av[engines]'")
+        yara_cb = ttk.Checkbutton(left, text=yara_label, variable=self.opt_yara)
+        yara_cb.pack(anchor="w", pady=(3, 0))
+        if not engines.YARA_AVAILABLE:
+            yara_cb.state(["disabled"])
+        clam_label = "ClamAV second engine" + ("" if engines.clamav_binary() else " — clamscan not found")
+        clam_cb = ttk.Checkbutton(left, text=clam_label, variable=self.opt_clamav)
+        clam_cb.pack(anchor="w", pady=(3, 0))
+        if not engines.clamav_binary():
+            clam_cb.state(["disabled"])
 
         self.scan_btn = ttk.Button(left, text="▶  Scan now", command=self._on_scan, style="Accent.TButton")
-        self.scan_btn.pack(fill="x", pady=(8, 4))
+        self.scan_btn.pack(fill="x", pady=(6, 3))
         self.cancel_btn = ttk.Button(left, text="■  Cancel", command=self._on_cancel, state="disabled")
         self.cancel_btn.pack(fill="x")
         self.feed_btn = ttk.Button(left, text="Update threat feed", command=self._on_feed)
-        self.feed_btn.pack(fill="x", pady=(4, 0))
+        self.feed_btn.pack(fill="x", pady=(3, 0))
         self.monitor_btn = ttk.Button(left, text="Start continuous monitoring",
                                       command=self._on_monitor_toggle)
-        self.monitor_btn.pack(fill="x", pady=(4, 0))
+        self.monitor_btn.pack(fill="x", pady=(3, 0))
         self.export_btn = ttk.Button(left, text="Export report (HTML/JSON/TXT)", command=self._on_export)
-        self.export_btn.pack(fill="x", pady=(4, 0))
-        self.quar_btn = ttk.Button(left, text="Quarantine selected file…", command=self._on_quarantine)
-        self.quar_btn.pack(fill="x", pady=(4, 0))
+        self.export_btn.pack(fill="x", pady=(3, 0))
+        # Quarantine / Kill / Manage buttons live in the Threats tab (see below)
+        # to keep this panel within the default window height.
 
         self.progress = ttk.Progressbar(left, mode="indeterminate")
-        self.progress.pack(fill="x", pady=(8, 0))
-        ttk.Label(left, text="AZUL never deletes files automatically.\nQuarantine is always an explicit action.",
-                  style="Muted.TLabel", justify="left").pack(anchor="w", pady=(8, 0))
+        self.progress.pack(fill="x", pady=(4, 0))
+        ttk.Label(left, text="Never auto-deletes; quarantine is explicit.",
+                  style="Muted.TLabel", justify="left").pack(anchor="w", pady=(4, 0))
 
         cards = ttk.Frame(right)
         cards.pack(fill="x")
@@ -230,25 +262,66 @@ class AzulApp:
             ttk.Label(f, textvariable=v, font=("Segoe UI", 16, "bold")).pack()
             self.card_vars[key] = v
 
+        self.notebook = ttk.Notebook(right)
+        self.notebook.pack(fill="both", expand=True, pady=(8, 0))
+        tab_threats = ttk.Frame(self.notebook, padding=4)
+        self.notebook.add(tab_threats, text="Threats")
+        tab_hist = ttk.Frame(self.notebook, padding=4)
+        self.notebook.add(tab_hist, text="History")
+
         cols = ("severity", "malware", "type", "indicator", "confidence")
-        self.tree = ttk.Treeview(right, columns=cols, show="headings", height=9)
+        self.tree = ttk.Treeview(tab_threats, columns=cols, show="headings", height=8)
         for col, w in (("severity", 75), ("malware", 155), ("type", 125), ("indicator", 330), ("confidence", 85)):
             self.tree.heading(col, text=col.capitalize())
             self.tree.column(col, width=w)
         # severity row colours are set by _apply_theme() (dark/light aware)
-        sb = ttk.Scrollbar(right, orient="vertical", command=self.tree.yview)
+        sb = ttk.Scrollbar(tab_threats, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(fill="both", expand=True, pady=(8, 0))
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
 
-        ttk.Label(right, text="Selected threat — impact & remediation").pack(anchor="w", pady=(6, 0))
-        self.detail = tk.Text(right, height=7, wrap="word", state="disabled",
+        btn_row = ttk.Frame(tab_threats)
+        btn_row.pack(fill="x", pady=(4, 0))
+        self.quar_btn = ttk.Button(btn_row, text="Quarantine selected file…", command=self._on_quarantine)
+        self.quar_btn.pack(side="left")
+        self.kill_btn = ttk.Button(btn_row, text="Kill selected process…", command=self._on_kill)
+        self.kill_btn.pack(side="left", padx=6)
+        self.qmgr_btn = ttk.Button(btn_row, text="Manage quarantine…", command=self._on_quarantine_manager)
+        self.qmgr_btn.pack(side="left")
+
+        ttk.Label(tab_threats, text="Selected threat — impact & remediation").pack(anchor="w", pady=(6, 0))
+        self.detail = tk.Text(tab_threats, height=6, wrap="word", state="disabled",
                               font=("Segoe UI", 9))
         self.detail.pack(fill="x")
-        ttk.Label(right, text="Activity log").pack(anchor="w", pady=(6, 0))
-        self.log = tk.Text(right, height=5, wrap="word", state="disabled", font=("Consolas", 9))
+        ttk.Label(tab_threats, text="Activity log").pack(anchor="w", pady=(6, 0))
+        self.log = tk.Text(tab_threats, height=5, wrap="word", state="disabled", font=("Consolas", 9))
         self.log.pack(fill="both", expand=True, pady=(0, 6))
+
+        # --- History tab: recorded scans + detections (persistent DB) ---
+        self.hist_stats_var = tk.StringVar(value="")
+        ttk.Label(tab_hist, textvariable=self.hist_stats_var, style="Muted.TLabel").pack(anchor="w")
+        ttk.Label(tab_hist, text="Recent scans").pack(anchor="w", pady=(8, 2))
+        scan_cols = ("when", "source", "files", "processes", "threats", "duration")
+        self.scan_tree = ttk.Treeview(tab_hist, columns=scan_cols, show="headings", height=5)
+        for col, w in (("when", 150), ("source", 90), ("files", 70), ("processes", 90),
+                       ("threats", 140), ("duration", 80)):
+            self.scan_tree.heading(col, text=col.capitalize())
+            self.scan_tree.column(col, width=w)
+        self.scan_tree.pack(fill="x")
+        ttk.Label(tab_hist, text="Recent detections").pack(anchor="w", pady=(8, 2))
+        det_cols = ("when", "severity", "malware", "kind", "indicator")
+        self.det_tree = ttk.Treeview(tab_hist, columns=det_cols, show="headings", height=7)
+        for col, w in (("when", 140), ("severity", 75), ("malware", 140), ("kind", 115), ("indicator", 270)):
+            self.det_tree.heading(col, text=col.capitalize())
+            self.det_tree.column(col, width=w)
+        det_sb = ttk.Scrollbar(tab_hist, orient="vertical", command=self.det_tree.yview)
+        self.det_tree.configure(yscrollcommand=det_sb.set)
+        self.det_tree.pack(fill="both", expand=True)
+        ttk.Button(tab_hist, text="Refresh history", command=self._refresh_history).pack(anchor="e", pady=(6, 0))
+        self.notebook.bind("<<NotebookTabChanged>>", lambda _e: self._refresh_history())
+
         self._apply_theme()  # dark by default; also colours the tk widgets above
+        self._refresh_history()
 
     def _default_paths(self):
         home = Path.home()
@@ -339,6 +412,10 @@ class AzulApp:
         update_feed = self.opt_feed.get()
         scan_proc, scan_net = self.opt_proc.get(), self.opt_net.get()
         content = self.opt_content.get()
+        persist = self.opt_persist.get()
+        heur = self.opt_heur.get()
+        yara_on = self.opt_yara.get() and engines.YARA_AVAILABLE
+        clam_on = self.opt_clamav.get() and engines.clamav_binary() is not None
 
         def work():
             try:
@@ -350,7 +427,8 @@ class AzulApp:
                     self.q.put(("log", f"Feed ready: {summary.get('store', {}).get('total_iocs', '?')} indicators"))
                 result = self.scanner.scan_paths(
                     paths, scan_processes_flag=scan_proc, scan_network_flag=scan_net,
-                    content_scan=content)
+                    content_scan=content, persistence_flag=persist, heuristics_flag=heur,
+                    yara_flag=yara_on, clamav_flag=clam_on, workers=4)
                 self.q.put(("scan_done", result))
             except Exception as e:
                 self.q.put(("error", f"Scan failed: {e}"))
@@ -369,6 +447,11 @@ class AzulApp:
         if not paths:
             messagebox.showwarning("AZUL", "Add at least one path to monitor.")
             return
+
+        self.scanner.check_persistence = self.opt_persist.get()
+        self.scanner.heuristics = self.opt_heur.get()
+        self.scanner.yara_enabled = self.opt_yara.get() and engines.YARA_AVAILABLE
+        self.scanner.clamav_enabled = self.opt_clamav.get() and engines.clamav_binary() is not None
 
         def feed_cb():
             refresh_feed(self._client(), self.store,
@@ -405,6 +488,129 @@ class AzulApp:
             paths.append(p)
         self._log("Reports written: " + ", ".join(str(p) for p in paths))
         messagebox.showinfo("AZUL", "Reports written:\n" + "\n".join(str(p) for p in paths))
+
+    def _refresh_history(self):
+        if getattr(self, "scan_tree", None) is None:
+            return
+        try:
+            stats = self.store.detection_stats()
+            scans = self.store.list_scans(50)
+            dets = self.store.recent_detections(100)
+        except Exception as e:
+            self._log(f"history refresh failed: {e}")
+            return
+        top = ", ".join(f"{m['name']} ({m['count']})" for m in stats["top_malware_detected"][:3]) or "—"
+        self.hist_stats_var.set(
+            f"Scans recorded: {stats['total_scans']} · detections: {stats['total_detections']} "
+            f"(last 30d: {stats['detections_last_30d']}) · top detected: {top}")
+        self.scan_tree.delete(*self.scan_tree.get_children())
+        for s in scans:
+            try:
+                roots = ", ".join(json.loads(s.get("roots") or "[]"))
+            except (ValueError, TypeError):
+                roots = ""
+            self.scan_tree.insert("", "end", values=(
+                (s.get("finished_at") or s.get("started_at") or "")[:19],
+                s.get("source") or "", s.get("files_scanned"), s.get("processes_scanned"),
+                f"{s.get('threats_total', 0)} (H{s.get('threats_high', 0)}/M{s.get('threats_medium', 0)}/L{s.get('threats_low', 0)})",
+                f"{s.get('duration_seconds', 0)}s"))
+        self.det_tree.delete(*self.det_tree.get_children())
+        for d in dets:
+            sev = (d.get("severity") or "low")
+            self.det_tree.insert("", "end", values=(
+                (d.get("detected_at") or "")[:19], sev.upper(), d.get("malware") or "unknown",
+                d.get("kind") or "", d.get("indicator") or ""), tags=(sev,))
+
+    def _on_kill(self):
+        sel = self.tree.selection()
+        if not sel:
+            messagebox.showwarning("AZUL", "Select a threat with a process first.")
+            return
+        t = self._threats[int(sel[0])]
+        if not t.pid:
+            messagebox.showwarning("AZUL", "The selected threat has no associated process (pid).")
+            return
+        if t.pid <= 4 or t.pid == os.getpid():
+            messagebox.showwarning("AZUL", "Refusing to terminate a system/AZUL process.")
+            return
+        if not messagebox.askyesno(
+                "AZUL", f"Terminate process {t.process_name or ''} (pid {t.pid})?\n\n"
+                        "Unsaved data in that process may be lost. This also protects against PID reuse by re-checking the process name."):
+            return
+        ok, msg = terminate_process(t.pid, t.process_name)
+        self._log(f"[kill] {msg}")
+        if ok:
+            messagebox.showinfo("AZUL", msg)
+        else:
+            messagebox.showerror("AZUL", msg)
+
+    def _on_quarantine_manager(self):
+        qdir = self.data_dir / "quarantine"
+        win = tk.Toplevel(self.root)
+        win.configure(bg=(DARK_PALETTE if self.dark_var.get() else LIGHT_PALETTE)["bg"])
+        win.title("AZUL quarantine manager")
+        win.geometry("820x440")
+        win.transient(self.root)
+        ttk.Label(win, text=f"Quarantine folder: {qdir}", style="Muted.TLabel").pack(anchor="w", padx=8, pady=(8, 2))
+        cols = ("original", "sha256", "when", "exists")
+        tree = ttk.Treeview(win, columns=cols, show="headings", height=12)
+        for col, w in (("original", 380), ("sha256", 180), ("when", 150), ("exists", 70)):
+            tree.heading(col, text=col.capitalize())
+            tree.column(col, width=w)
+        tree.pack(fill="both", expand=True, padx=8, pady=4)
+        state: dict = {"entries": []}
+
+        def refresh():
+            state["entries"] = list_quarantine_entries(qdir)
+            tree.delete(*tree.get_children())
+            for i, e in enumerate(state["entries"]):
+                tree.insert("", "end", iid=str(i), values=(
+                    e.get("original_path", ""), (e.get("sha256", "") or "")[:16] + "…",
+                    e.get("quarantined_at", "")[:19], "yes" if e.get("exists") else "MISSING"))
+
+        def selected_entry():
+            sel = tree.selection()
+            return state["entries"][int(sel[0])] if sel else None
+
+        def do_restore():
+            e = selected_entry()
+            if not e:
+                messagebox.showwarning("AZUL", "Select an entry first.", parent=win)
+                return
+            try:
+                out = restore_quarantined(e["quarantined_path"])
+                self._log(f"[quarantine] restored {e['quarantined_path']} -> {out}")
+                refresh()
+            except Exception as ex:
+                messagebox.showerror("AZUL", f"Restore failed: {ex}", parent=win)
+
+        def do_purge():
+            e = selected_entry()
+            if not e:
+                messagebox.showwarning("AZUL", "Select an entry first.", parent=win)
+                return
+            if not messagebox.askyesno(
+                    "AZUL", f"PERMANENTLY delete this quarantined file?\n\n{e['quarantined_path']}\n\n"
+                            "This cannot be undone.", parent=win):
+                return
+            try:
+                hashes = hash_file(e["quarantined_path"])
+                if hashes["sha256"] != e.get("sha256"):
+                    raise RuntimeError("hash mismatch vs sidecar record — refusing to purge")
+                Path(e["quarantined_path"]).unlink()
+                Path(e["sidecar_path"]).unlink(missing_ok=True)
+                self._log(f"[quarantine] purged {e['quarantined_path']}")
+                refresh()
+            except Exception as ex:
+                messagebox.showerror("AZUL", f"Purge failed: {ex}", parent=win)
+
+        btns = ttk.Frame(win)
+        btns.pack(fill="x", padx=8, pady=(0, 8))
+        ttk.Button(btns, text="Restore selected", command=do_restore).pack(side="left")
+        ttk.Button(btns, text="Purge selected…", command=do_purge).pack(side="left", padx=6)
+        ttk.Button(btns, text="Refresh", command=refresh).pack(side="left")
+        ttk.Button(btns, text="Close", command=win.destroy).pack(side="right")
+        refresh()
 
     def _on_quarantine(self):
         sel = self.tree.selection()
@@ -481,6 +687,11 @@ class AzulApp:
                         self._add_threat_row(t)
                     self._set_busy(False)
                     self._refresh_stats(payload)
+                    try:
+                        self.store.record_scan(payload, source="gui scan")
+                    except Exception as e:
+                        self._log(f"history record failed: {e}")
+                    self._refresh_history()
                     self._log(f"Scan complete: {payload.files_scanned + payload.files_cached} files, "
                               f"{payload.processes_scanned} processes, {len(payload.threats)} threat(s) "
                               f"({payload.threats_by_severity()}) in {payload.duration_seconds:.1f}s")

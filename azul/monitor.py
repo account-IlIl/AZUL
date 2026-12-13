@@ -52,6 +52,7 @@ class Monitor:
         # keep scanner's cancel event in sync with ours
         self.scanner.cancel = self._stop
         self._last_process_check = 0.0
+        self._last_persistence_check = 0.0
         self._last_feed_check = 0.0
         self.alerts: list[Threat] = []
 
@@ -63,6 +64,10 @@ class Monitor:
     def _emit(self, threats):
         for t in threats:
             self.alerts.append(t)
+            try:
+                self.store.record_alert(t)  # persistent, de-duplicated (1h window)
+            except Exception:
+                pass
             if self.on_alert:
                 try:
                     self.on_alert(t)
@@ -94,6 +99,8 @@ class Monitor:
             threats.extend(file_threats)
             if self.content_scan and Path(path).suffix.lower() in {".txt", ".ps1", ".bat", ".vbs", ".js", ".html", ".php", ".py", ".sh", ".url"}:
                 threats.extend(self.scanner._scan_content(Path(path)))
+            if getattr(self.scanner, "yara_enabled", False):
+                threats.extend(self.scanner.yara_threats_for(Path(path)))
         self._snapshot = new_snap
         return self._emit(threats)
 
@@ -111,11 +118,27 @@ class Monitor:
                 "file_hash", hashes, r["path"], path=r["path"]))
         return self._emit(threats)
 
-    def process_and_network_once(self) -> list:
+    def process_and_network_once(self, include_persistence: bool = True) -> list:
         threats = []
         threats.extend(self.scanner.scan_processes())
         threats.extend(self.scanner.scan_network())
+        if include_persistence and getattr(self.scanner, "check_persistence", True):
+            try:
+                p_threats, _n = self.scanner.scan_persistence()
+                threats.extend(p_threats)
+            except Exception as e:
+                self._log(f"[monitor] persistence check error: {e}")
         return self._emit(threats)
+
+    def persistence_once(self) -> list:
+        if not getattr(self.scanner, "check_persistence", True):
+            return []
+        try:
+            p_threats, _n = self.scanner.scan_persistence()
+            return self._emit(p_threats)
+        except Exception as e:
+            self._log(f"[monitor] persistence check error: {e}")
+            return []
 
     # -- lifecycle ------------------------------------------------------------
     def start(self):
@@ -140,15 +163,22 @@ class Monitor:
         # baseline: first poll hashes everything under watch paths
         self._emit(self.poll_once() if not self._stop.is_set() else [])
         self._last_process_check = time.time()
+        self._last_persistence_check = time.time()
         self._last_feed_check = time.time()
         while not self._stop.is_set():
             now = time.time()
             if now - self._last_process_check >= self.process_interval:
                 self._last_process_check = now
                 try:
-                    self.process_and_network_once()
+                    self.process_and_network_once(include_persistence=False)
                 except Exception as e:
                     self._log(f"[monitor] process/network check error: {e}")
+            # persistence enumeration spawns PowerShell (~10-20s) — run on a
+            # much slower cadence than process/network checks
+            persistence_interval = max(self.process_interval * 5, 300.0)
+            if now - self._last_persistence_check >= persistence_interval:
+                self._last_persistence_check = now
+                self.persistence_once()
             if self.feed_refresh_cb and now - self._last_feed_check >= self.feed_interval:
                 self._last_feed_check = now
                 try:

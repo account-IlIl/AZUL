@@ -89,6 +89,9 @@ def render_text(report: dict) -> str:
         f"Files scanned (hashed)   : {s['files_scanned']}   (from cache: {s['files_cached']}, errors: {s['files_errored']})",
         f"Processes scanned        : {s['processes_scanned']}",
         f"Network conns. checked   : {s['connections_scanned']}",
+        *([f"Persistence entries      : {s['persistence_entries_scanned']}"] if s.get("persistence_entries_scanned") else []),
+        *([f"YARA files scanned       : {s['yara_files_scanned']}"] if s.get("yara_files_scanned") else []),
+        *([f"ClamAV flagged files     : {s['clamav_files_flagged']}"] if s.get("clamav_files_flagged") else []),
         f"Bytes hashed             : {s['bytes_scanned']:,}",
         f"Duration                 : {s['duration_seconds']}s",
         f"Threats detected         : {s['threat_count']}  (high {sev.get('high',0)}, medium {sev.get('medium',0)}, low {sev.get('low',0)})",
@@ -121,6 +124,10 @@ def render_text(report: dict) -> str:
             lines.append(f"    note     : {n}")
         if t.get("reference"):
             lines.append(f"    reference: {t['reference']}")
+    if s.get("errors_sample"):
+        lines += ["", f"Scan errors / warnings ({len(s['errors_sample'])} shown):"]
+        for err in s["errors_sample"]:
+            lines.append(f"  ! {err}")
     lines += ["", "Security suggestions:"]
     for sug in report["security_suggestions"]:
         lines.append(f"  * {sug}")
@@ -204,6 +211,7 @@ def render_html(report: dict) -> str:
 </div>
 <div class="verdict">Verdict: {e(verdict)} &middot; feed last updated: {e(str(feed.get('last_feed_at') or 'never'))} &middot; duration {e(str(s['duration_seconds']))}s</div>
 {''.join(rows) if rows else '<p>No threats matched the current feed.</p>'}
+{('<h2>Scan errors / warnings</h2><ul>' + ''.join(f'<li>{e(x)}</li>' for x in s.get('errors_sample', [])) + '</ul>') if s.get('errors_sample') else ''}
 <h2>Security suggestions (trend-based)</h2><ul>{suggestions}</ul>
 <h2>Top malware families in feed</h2><ul>{top_mal}</ul>
 <footer>{e(report['disclaimer'])}<br>Roots: {e(', '.join(s['roots']))}</footer>

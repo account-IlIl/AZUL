@@ -17,11 +17,18 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+from . import engines
+from .heuristics import (authenticode_statuses, expand_vars, is_user_writable_path,
+                         script_abuse_reasons, unsigned_assessment)
 from .models import IOCRecord, ScanResult, Threat, utcnow_iso
+from .persistence import PersistenceEntry, enumerate_persistence
 from .severity import classify
 from .store import IOCStore
+
+PE_EXTENSIONS = {".exe", ".dll", ".sys", ".scr", ".com", ".msi"}
 
 DEFAULT_EXCLUDE_DIRS = {
     ".git", ".hg", ".svn", "__pycache__", ".venv", "venv", "node_modules",
@@ -96,6 +103,19 @@ class Scanner:
         self.store = store
         self.cancel = cancel or threading.Event()
         self.log_cb = log_cb
+        # feature toggles (scan_paths params override these when not None).
+        # Defaults OFF at library level: CLI/GUI/monitor frontends enable them
+        # explicitly (persistence enumeration spawns PowerShell — too slow and
+        # surprising as a hidden default for library callers/tests).
+        self.check_persistence = False
+        self.heuristics = False
+        self.yara_enabled = False
+        self.yara_dirs = None
+        self.clamav_enabled = False
+        self.clamav_path = None
+        self._yara_loaded = False
+        self._yara_rules_cache = None
+        self._yara_errors: list = []
 
     def _log(self, msg):
         if self.log_cb:
@@ -117,6 +137,8 @@ class Scanner:
             title = f"Running process matches known malware ({fam})"
         elif kind == "network_connection":
             title = f"Network connection to malicious indicator ({fam})"
+        elif kind == "persistence_hash":
+            title = f"Persistence entry runs known malware ({fam})"
         else:
             title = f"Indicator found in file content ({fam})"
         return Threat(
@@ -189,44 +211,251 @@ class Scanner:
                 return threats
         return threats
 
+    # -- heuristic / secondary-engine threats -----------------------------------
+    def _heuristic_threat(self, *, kind, title, indicator, threat_type, malware="",
+                          confidence=50, path=None, pid=None, process_name=None,
+                          remote=None, hashes=None, notes=(), tags=()) -> Threat:
+        severity, score, impact, remediation, class_notes = classify(
+            kind=kind, ioc_type="", threat_type=threat_type, malware=malware,
+            tags=list(tags), confidence=int(confidence or 50))
+        return Threat(
+            kind=kind, severity=severity, score=score, title=title, indicator=indicator,
+            malware=malware, threat_type=threat_type, confidence=int(confidence or 50),
+            path=str(path) if path else None, pid=pid, process_name=process_name,
+            remote=remote, hashes=hashes or {}, source="heuristic",
+            impact=impact, remediation=remediation,
+            notes=list(notes) + class_notes)
+
+    def _get_yara_rules(self):
+        if not self._yara_loaded:
+            self._yara_loaded = True
+            rules, _n, errs = engines.load_yara_rules(self.yara_dirs)
+            self._yara_rules_cache = rules
+            self._yara_errors = errs
+            for e in errs:
+                self._log(f"[yara] disabled: {e}")
+        return self._yara_rules_cache
+
+    def yara_threats_for(self, path: Path) -> list:
+        rules = self._get_yara_rules()
+        if rules is None:
+            return []
+        out = []
+        for rule, tags, meta in engines.yara_scan_file(rules, Path(path)):
+            try:
+                conf = int(meta.get("confidence", 70))
+            except (TypeError, ValueError):
+                conf = 70
+            desc = str(meta.get("description", "") or "")
+            out.append(self._heuristic_threat(
+                kind="yara_match", title=f"YARA rule match: {rule} (heuristic)",
+                indicator=str(path), threat_type="yara_match", malware=rule,
+                confidence=conf, path=str(path),
+                notes=[desc] if desc else [], tags=tags))
+            if len(out) >= 5:
+                break
+        return out
+
+    def _unsigned_threats_for(self, candidates: list) -> list:
+        if not candidates:
+            return []
+        statuses = authenticode_statuses([str(p) for p in candidates])
+        out = []
+        for fp in candidates:
+            a = unsigned_assessment(str(fp), statuses.get(str(fp)))
+            if a:
+                sev, score, notes = a
+                th = self._heuristic_threat(
+                    kind="unsigned_executable",
+                    title="Unsigned executable in user-writable location (heuristic)",
+                    indicator=str(fp), threat_type="unsigned_executable",
+                    confidence=50, path=str(fp), notes=notes)
+                th.severity, th.score = sev, score
+                out.append(th)
+        return out
+
+    def scan_persistence(self, entries=None) -> tuple:
+        """Check autostart/persistence entries. Returns (threats, entries_scanned).
+
+        Threats are either IoC hash matches (kind=persistence_hash, high
+        confidence evidence) or labelled heuristics (unsigned/abused-interpreter
+        entries in user-writable locations).
+        """
+        entries = list(entries) if entries is not None else enumerate_persistence()
+        threats: list = []
+        # batch Authenticode for PE targets first
+        pe_candidates = []
+        seen_pe = set()
+        for e in entries:
+            t = expand_vars(e.target or "")
+            if t and Path(t).suffix.lower() in PE_EXTENSIONS and str(Path(t)) not in seen_pe:
+                seen_pe.add(str(Path(t)))
+                if Path(t).exists():
+                    pe_candidates.append(Path(t))
+        statuses = authenticode_statuses([str(p) for p in pe_candidates]) if self.heuristics else {}
+        home = str(Path.home())
+        for e in entries:
+            if self.cancel.is_set() or len(threats) >= 100:
+                break
+            target_exp = expand_vars(e.target or "")
+            tpath = Path(target_exp) if target_exp else None
+            hashes = None
+            ioc_threats = []
+            if tpath is not None and tpath.is_file():
+                try:
+                    hashes = hash_file(tpath, cancel=self.cancel)
+                except (OSError, InterruptedError):
+                    hashes = None
+                if hashes:
+                    ioc_threats = self._check_hashes(
+                        "persistence_hash", hashes,
+                        f"{e.kind}:{e.name} -> {target_exp}", path=tpath)
+            if ioc_threats:
+                threats.extend(ioc_threats)
+                continue
+            writable = is_user_writable_path(target_exp, home) if target_exp else False
+            if not writable:
+                continue
+            indicator = f"{e.kind}:{e.name} -> {e.command}"
+            base_notes = [f"Persistence location: {e.location}"]
+            reasons = script_abuse_reasons(target_exp, e.command)
+            if reasons:
+                threats.append(self._heuristic_threat(
+                    kind="persistence", title="Suspicious persistence entry (heuristic)",
+                    indicator=indicator, threat_type="persistence", confidence=60,
+                    path=str(tpath) if tpath else (target_exp or None),
+                    hashes=hashes or {}, notes=base_notes + reasons))
+                continue
+            if hashes and self.heuristics and tpath is not None and tpath.suffix.lower() in PE_EXTENSIONS:
+                a = unsigned_assessment(str(tpath), statuses.get(str(tpath)))
+                if a:
+                    sev, score, unotes = a
+                    th = self._heuristic_threat(
+                        kind="persistence", title="Unsigned persistence entry (heuristic)",
+                        indicator=indicator, threat_type="persistence", confidence=50,
+                        path=str(tpath), hashes=hashes or {}, notes=base_notes + unotes)
+                    th.severity, th.score = sev, score
+                    threats.append(th)
+        return threats, len(entries)
+
     def scan_paths(self, roots, *, scan_processes_flag: bool = True, scan_network_flag: bool = True,
                    content_scan: bool = False, content_max_bytes: int = 1024 * 1024,
                    max_file_size: int | None = 512 * 1024 * 1024,
-                   extensions: set | None = None, progress_cb=None, use_cache: bool = True) -> ScanResult:
+                   extensions: set | None = None, progress_cb=None, use_cache: bool = True,
+                   persistence_flag: bool | None = None, heuristics_flag: bool | None = None,
+                   yara_flag: bool | None = None, clamav_flag: bool | None = None,
+                   workers: int = 1) -> ScanResult:
+        persistence_on = self.check_persistence if persistence_flag is None else persistence_flag
+        heuristics_on = self.heuristics if heuristics_flag is None else heuristics_flag
+        yara_on = self.yara_enabled if yara_flag is None else yara_flag
+        clamav_on = self.clamav_enabled if clamav_flag is None else clamav_flag
         result = ScanResult(started_at=utcnow_iso(), roots=[str(r) for r in roots])
         t0 = time.time()
         extensions_norm = {e.lower().lstrip(".") for e in extensions} if extensions else None
         ext_set = {"." + e for e in extensions_norm} if extensions_norm else None
 
-        files = iter_files(roots, max_size=max_file_size, extensions=ext_set, cancel=self.cancel)
-        for fp in files:
-            if self.cancel.is_set():
-                result.errors.append("scan cancelled by user")
-                break
+        yara_rules = None
+        if yara_on:
+            yara_rules = self._get_yara_rules()
+            if yara_rules is None and self._yara_errors:
+                result.errors.append("YARA unavailable: " + "; ".join(self._yara_errors[:2]))
+
+        files = list(iter_files(roots, max_size=max_file_size, extensions=ext_set, cancel=self.cancel))
+        unsigned_candidates: list = []
+        home_str = str(Path.home())
+
+        def process_one(fp):
+            """-> (fp, threats, from_cache, error, size, yara_attempted, content_done)"""
             try:
                 _hashes, threats, from_cache = self.check_file(fp, use_cache=use_cache)
             except InterruptedError:
-                result.errors.append("scan cancelled by user")
-                break
+                return (fp, [], False, "cancelled", 0, False, False)
             except OSError as e:
+                return (fp, [], False, f"OSError:{e}", 0, False, False)
+            threats = list(threats)
+            yara_attempted = False
+            if yara_rules is not None:
+                yara_attempted = True
+                threats.extend(self.yara_threats_for(fp))
+            content_done = False
+            if content_scan and fp.suffix.lower() in TEXT_EXTENSIONS:
+                content_done = True
+                threats.extend(self._scan_content(fp, content_max_bytes))
+            try:
+                size = fp.stat().st_size
+            except OSError:
+                size = 0
+            return (fp, threats, from_cache, None, size, yara_attempted, content_done)
+
+        def absorb(outcome):
+            fp, threats, from_cache, error, size, yara_attempted, content_done = outcome
+            if error == "cancelled":
+                result.errors.append("scan cancelled by user")
+                return False
+            if error:
                 result.files_errored += 1
                 if len(result.errors) < 200:
-                    result.errors.append(f"{fp}: {e}")
-                continue
+                    result.errors.append(f"{fp}: {error[8:] if error.startswith('OSError:') else error}")
+                return True
             if from_cache:
                 result.files_cached += 1
             else:
                 result.files_scanned += 1
-                try:
-                    result.bytes_scanned += fp.stat().st_size
-                except OSError:
-                    pass
+                result.bytes_scanned += size
             result.threats.extend(threats)
-            if content_scan and fp.suffix.lower() in TEXT_EXTENSIONS:
+            if yara_attempted:
+                result.yara_files_scanned += 1
+            if content_done:
                 result.content_files_scanned += 1
-                result.threats.extend(self._scan_content(fp, content_max_bytes))
+            if (heuristics_on and fp.suffix.lower() in PE_EXTENSIONS
+                    and is_user_writable_path(str(fp), home_str)
+                    and not any(t.kind == "file_hash" for t in threats)):
+                unsigned_candidates.append(fp)
             if progress_cb:
                 progress_cb(fp, result)
+            return True
+
+        workers = max(1, int(workers or 1))
+        if workers > 1 and len(files) > 1:
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                futures = {ex.submit(process_one, fp): fp for fp in files}
+                for fut in as_completed(futures):
+                    if self.cancel.is_set():
+                        result.errors.append("scan cancelled by user")
+                        break
+                    try:
+                        outcome = fut.result()
+                    except Exception as e:
+                        result.files_errored += 1
+                        result.errors.append(f"{futures[fut]}: {e}")
+                        continue
+                    if not absorb(outcome):
+                        break
+        else:
+            for fp in files:
+                if self.cancel.is_set():
+                    result.errors.append("scan cancelled by user")
+                    break
+                if not absorb(process_one(fp)):
+                    break
+
+        if heuristics_on and unsigned_candidates and not self.cancel.is_set():
+            capped = unsigned_candidates[:500]
+            if len(unsigned_candidates) > 500:
+                result.errors.append(
+                    f"unsigned-executable heuristic capped at 500 files ({len(unsigned_candidates)} candidates)")
+            try:
+                result.threats.extend(self._unsigned_threats_for(capped))
+            except Exception as e:
+                result.errors.append(f"unsigned-executable heuristic: {e}")
+
+        if persistence_on and not self.cancel.is_set():
+            try:
+                p_threats, p_count = self.scan_persistence()
+                result.persistence_entries_scanned = p_count
+                result.threats.extend(p_threats)
+            except Exception as e:
+                result.errors.append(f"persistence scan: {e}")
 
         if not self.cancel.is_set() and scan_processes_flag:
             try:
@@ -238,6 +467,28 @@ class Scanner:
                 result.threats.extend(self.scan_network(result))
             except Exception as e:
                 result.errors.append(f"network scan: {e}")
+
+        if clamav_on and not self.cancel.is_set():
+            binary = engines.clamav_binary(self.clamav_path)
+            if not binary:
+                result.errors.append("ClamAV requested but clamscan was not found on PATH")
+            else:
+                existing = [r for r in roots if Path(r).exists()]
+                try:
+                    hits = engines.clamav_scan_paths(existing, binary, cancel=self.cancel, log_cb=self._log)
+                    seen_paths = set()
+                    for hit_path, sig in hits:
+                        if hit_path in seen_paths:
+                            continue
+                        seen_paths.add(hit_path)
+                        result.threats.append(self._heuristic_threat(
+                            kind="clamav_match",
+                            title=f"ClamAV signature match: {sig}",
+                            indicator=hit_path, threat_type="clamav_signature",
+                            malware=sig, confidence=90, path=hit_path))
+                    result.clamav_files_flagged = len(seen_paths)
+                except Exception as e:
+                    result.errors.append(f"clamav scan: {e}")
 
         result.finished_at = utcnow_iso()
         result.duration_seconds = time.time() - t0
@@ -445,6 +696,74 @@ class Scanner:
                     indicator=f"{ip}:{port}" if port else ip, remote=f"{ip}:{port}" if port else ip,
                     pid=conn.get("pid")))
         return threats
+
+
+def terminate_process(pid: int | None, expected_name: str | None = None) -> tuple[bool, str]:
+    """Terminate a process the user explicitly selected (GUI kill action).
+
+    Guards: refuses pid<=4 (idle/system), refuses our own process, and when
+    psutil is available verifies the process name still matches expectations
+    (PID-reuse protection). Returns (ok, message).
+    """
+    import signal as _signal
+    if not pid or int(pid) <= 4:
+        return False, "refusing to terminate a system process"
+    pid = int(pid)
+    if pid == os.getpid():
+        return False, "refusing to terminate AZUL itself"
+    try:
+        import psutil
+        try:
+            proc = psutil.Process(pid)
+        except psutil.NoSuchProcess:
+            return False, f"process {pid} no longer exists"
+        if expected_name:
+            try:
+                actual = proc.name()
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                actual = ""
+            if actual and actual.lower() != expected_name.lower():
+                return False, (f"process name changed since detection "
+                               f"(expected {expected_name}, found {actual}) — not terminating")
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except psutil.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=3)
+        return True, f"terminated pid {pid}"
+    except ImportError:
+        pass
+    try:
+        os.kill(pid, _signal.SIGTERM)
+        return True, f"sent SIGTERM to pid {pid}"
+    except ProcessLookupError:
+        return False, f"process {pid} no longer exists"
+    except PermissionError:
+        return False, f"permission denied terminating pid {pid} (try running as administrator)"
+    except OSError as e:
+        return False, f"failed to terminate pid {pid}: {e}"
+
+
+def list_quarantine_entries(quarantine_dir) -> list:
+    """List quarantined files from their .azul.json sidecars (newest last)."""
+    import json as _json
+    qdir = Path(quarantine_dir)
+    entries = []
+    if not qdir.is_dir():
+        return entries
+    for sidecar in sorted(qdir.glob("*.azul.json")):
+        try:
+            meta = _json.loads(sidecar.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        qpath = str(sidecar)[: -len(".azul.json")]
+        meta = dict(meta)
+        meta["quarantined_path"] = meta.get("quarantined_path") or qpath
+        meta["sidecar_path"] = str(sidecar)
+        meta["exists"] = Path(meta["quarantined_path"]).is_file()
+        entries.append(meta)
+    return entries
 
 
 # ---------------------------------------------------------------------------

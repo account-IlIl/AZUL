@@ -56,6 +56,41 @@ CREATE TABLE IF NOT EXISTS feed_meta (
     key TEXT PRIMARY KEY,
     value TEXT
 );
+
+CREATE TABLE IF NOT EXISTS scan_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at TEXT,
+    finished_at TEXT,
+    source TEXT DEFAULT 'scan',
+    roots TEXT DEFAULT '[]',
+    files_scanned INTEGER DEFAULT 0,
+    processes_scanned INTEGER DEFAULT 0,
+    connections_scanned INTEGER DEFAULT 0,
+    persistence_entries_scanned INTEGER DEFAULT 0,
+    threats_total INTEGER DEFAULT 0,
+    threats_high INTEGER DEFAULT 0,
+    threats_medium INTEGER DEFAULT 0,
+    threats_low INTEGER DEFAULT 0,
+    duration_seconds REAL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS detections (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scan_id INTEGER,
+    detected_at TEXT NOT NULL,
+    kind TEXT,
+    severity TEXT,
+    score INTEGER,
+    malware TEXT DEFAULT '',
+    threat_type TEXT DEFAULT '',
+    indicator TEXT,
+    path TEXT,
+    pid INTEGER,
+    remote TEXT,
+    source TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_detections_detected ON detections(detected_at);
+CREATE INDEX IF NOT EXISTS idx_detections_severity ON detections(severity);
 """
 
 
@@ -247,6 +282,94 @@ class IOCStore:
             )
             self._conn.commit()
             return cur.rowcount
+
+    # -- scan history / persistent alerts ------------------------------------
+    def record_scan(self, result, source: str = "scan") -> int:
+        """Persist a finished ScanResult + its threats. Returns scan id."""
+        by = result.threats_by_severity()
+        with self._lock:
+            cur = self._conn.execute(
+                """INSERT INTO scan_history(started_at,finished_at,source,roots,files_scanned,
+                       processes_scanned,connections_scanned,persistence_entries_scanned,
+                       threats_total,threats_high,threats_medium,threats_low,duration_seconds)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (result.started_at, result.finished_at, source,
+                 json.dumps(list(result.roots)), result.files_scanned + result.files_cached,
+                 result.processes_scanned, result.connections_scanned,
+                 getattr(result, "persistence_entries_scanned", 0),
+                 len(result.threats), by.get("high", 0), by.get("medium", 0), by.get("low", 0),
+                 round(float(result.duration_seconds or 0), 2)),
+            )
+            scan_id = cur.lastrowid
+            self._conn.executemany(
+                """INSERT INTO detections(scan_id,detected_at,kind,severity,score,malware,
+                       threat_type,indicator,path,pid,remote,source)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                [(scan_id, t.detected_at, t.kind, t.severity, t.score, t.malware,
+                  t.threat_type, t.indicator, t.path, t.pid, t.remote, t.source)
+                 for t in result.threats],
+            )
+            self._conn.commit()
+        return scan_id
+
+    def record_alert(self, threat, dedup_hours: float = 1.0) -> bool:
+        """Record a monitor alert unless an identical one is recent. True if recorded."""
+        import datetime as _dt
+        with self._lock:
+            row = self._conn.execute(
+                """SELECT detected_at FROM detections
+                   WHERE kind=? AND indicator=? AND COALESCE(path,'')=COALESCE(?,'')
+                     AND COALESCE(remote,'')=COALESCE(?,'') AND COALESCE(pid,-1)=COALESCE(?,-1)
+                     AND COALESCE(source,'')=COALESCE(?,'')
+                   ORDER BY id DESC LIMIT 1""",
+                (threat.kind, threat.indicator, threat.path, threat.remote,
+                 threat.pid, threat.source),
+            ).fetchone()
+            if row and row["detected_at"]:
+                try:
+                    last = _dt.datetime.fromisoformat(row["detected_at"].replace("Z", "+00:00"))
+                    now = _dt.datetime.now(_dt.timezone.utc)
+                    if (now - last).total_seconds() < dedup_hours * 3600:
+                        return False
+                except ValueError:
+                    pass
+            self._conn.execute(
+                """INSERT INTO detections(scan_id,detected_at,kind,severity,score,malware,
+                       threat_type,indicator,path,pid,remote,source)
+                   VALUES(NULL,?,?,?,?,?,?,?,?,?,?,?)""",
+                (threat.detected_at, threat.kind, threat.severity, threat.score,
+                 threat.malware, threat.threat_type, threat.indicator, threat.path,
+                 threat.pid, threat.remote, threat.source),
+            )
+            self._conn.commit()
+        return True
+
+    def list_scans(self, limit: int = 50) -> list:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM scan_history ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
+        return [dict(r) for r in rows]
+
+    def recent_detections(self, limit: int = 100) -> list:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM detections ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
+        return [dict(r) for r in rows]
+
+    def detection_stats(self) -> dict:
+        with self._lock:
+            total = self._conn.execute("SELECT COUNT(*) c FROM detections").fetchone()["c"]
+            scans = self._conn.execute("SELECT COUNT(*) c FROM scan_history").fetchone()["c"]
+            by_sev = {r["severity"]: r["c"] for r in self._conn.execute(
+                "SELECT severity, COUNT(*) c FROM detections GROUP BY severity").fetchall()}
+            last30 = self._conn.execute(
+                "SELECT COUNT(*) c FROM detections WHERE detected_at >= datetime('now','-30 days')"
+            ).fetchone()["c"]
+            top = [{"name": r["n"], "count": r["c"]} for r in self._conn.execute(
+                """SELECT COALESCE(NULLIF(malware,''),'unknown') n, COUNT(*) c FROM detections
+                   GROUP BY n ORDER BY c DESC LIMIT 5""").fetchall()]
+        return {"total_detections": total, "total_scans": scans, "by_severity": by_sev,
+                "detections_last_30d": last30, "top_malware_detected": top}
 
     # -- file hash cache ---------------------------------------------------
     def cache_get(self, path: str, size: int, mtime_ns: int):
