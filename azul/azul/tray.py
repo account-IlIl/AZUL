@@ -12,6 +12,8 @@ import sys
 import threading
 from pathlib import Path
 
+from .severity import severity_label
+
 try:
     import pystray
 except Exception:  # e.g. no GUI backend on headless Linux — PIL may still work
@@ -161,7 +163,7 @@ class TrayApp:
             self.monitor = Monitor(
                 paths, self.store, self.scanner,
                 on_alert=lambda t: self._notify(
-                    f"[{t.severity.upper()}] {t.malware or 'threat'} detected",
+                    f"[{severity_label(t.severity)}] {t.malware or 'threat'} detected",
                     f"{t.indicator}\n{t.title}"),
                 on_log=lambda m: print(m, flush=True))
             self.monitor.start()

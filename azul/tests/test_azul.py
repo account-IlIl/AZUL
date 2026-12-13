@@ -188,6 +188,13 @@ class TestAbuseChParsing(unittest.TestCase):
 
 
 class TestSeverityAndConfig(unittest.TestCase):
+    def test_severity_label_emoji(self):
+        from azul.severity import severity_label
+        self.assertEqual(severity_label("high"), "🔴 HIGH")
+        self.assertEqual(severity_label("medium"), "🟡 MEDIUM")
+        self.assertEqual(severity_label("low"), "🟢 LOW")
+        self.assertEqual(severity_label("HIGH"), "🔴 HIGH")
+        self.assertTrue(severity_label("bogus").startswith("⚪"))
     def test_classify_bands(self):
         sev, score, impact, rem, notes = classify(
             kind="content_indicator", ioc_type="domain", threat_type="payload_delivery",

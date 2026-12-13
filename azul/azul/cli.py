@@ -27,6 +27,7 @@ from .abusech import AbuseChClient, AbuseChError
 from .config import db_path, default_data_dir, mask_key, resolve_api_key, save_api_key
 from .feed import import_iocs_json, refresh_feed
 from .models import utcnow_iso
+from .severity import severity_label
 from .monitor import Monitor
 from .report import build_report, render_html, render_text, write_json_report
 from .scanner import Scanner, hash_file, quarantine_file, restore_quarantined
@@ -325,10 +326,10 @@ def cmd_monitor(args) -> int:
                         log_cb=lambda m: print(m, flush=True))
 
     def _alert(t):
-        print(f"\n!!! [{t.severity.upper()}] {t.title}\n    {t.indicator} malware={t.malware} "
+        print(f"\n!!! [{severity_label(t.severity)}] {t.title}\n    {t.indicator} malware={t.malware} "
               f"score={t.score}\n    impact: {t.impact}", flush=True)
         if not args.no_notify:
-            notifier.notify(f"[{t.severity.upper()}] {t.malware or 'Threat'} detected",
+            notifier.notify(f"[{severity_label(t.severity)}] {t.malware or 'Threat'} detected",
                             f"{t.indicator}\n{t.title}", t.severity)
 
     scanner = Scanner(store)
@@ -407,7 +408,7 @@ def cmd_history(args) -> int:
               f"{s['duration_seconds']}s roots={', '.join(json.loads(s['roots'] or '[]'))}")
     print("\nRecent detections:")
     for d in store.recent_detections(args.limit):
-        print(f"  [{d['detected_at']}] [{(d['severity'] or '').upper()}] {d['kind']} "
+        print(f"  [{d['detected_at']}] [{severity_label(d['severity'] or 'low')}] {d['kind']} "
               f"{d['malware'] or '?'} :: {d['indicator']}")
     return 0
 
@@ -459,7 +460,7 @@ def cmd_deep_check(args) -> int:
             print("  no exact online record; no fuzzy match above threshold "
                   "(validly-signed files skip fuzzy by design).")
         for t in threats:
-            print(f"  [{t.severity.upper()} score={t.score}] {t.kind}: {t.title}")
+            print(f"  [{severity_label(t.severity)} score={t.score}] {t.kind}: {t.title}")
             print(f"      malware={t.malware or '?'} confidence={t.confidence}% source={t.source}")
             for n in t.notes:
                 print(f"      note: {n}")

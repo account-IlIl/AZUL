@@ -7,6 +7,7 @@ from pathlib import Path
 
 from . import __version__
 from .models import ScanResult, utcnow_iso
+from .severity import severity_label
 
 
 def security_suggestions(result: ScanResult, feed_stats: dict, threats: list | None = None) -> list:
@@ -104,7 +105,7 @@ def render_text(report: dict) -> str:
     for i, t in enumerate(s["threats"], 1):
         lines += [
             "",
-            f"[{i}] [{t['severity'].upper()} score={t['score']}] {t['title']}",
+            f"[{i}] [{severity_label(t['severity'])} score={t['score']}] {t['title']}",
             f"    kind={t['kind']} malware={t['malware'] or '?'} threat_type={t['threat_type'] or '?'} confidence={t['confidence']}%",
             f"    indicator: {t['indicator']}",
         ]
@@ -144,7 +145,7 @@ def render_html(report: dict) -> str:
     def sev_badge(level):
         colors = {"high": "#b3261e", "medium": "#b26a00", "low": "#3f6212"}
         c = colors.get(level, "#555")
-        return f'<span class="badge" style="background:{c}">{e(level.upper())}</span>'
+        return f'<span class="badge" style="background:{c}">{e(severity_label(level))}</span>'
 
     rows = []
     for i, t in enumerate(s["threats"], 1):

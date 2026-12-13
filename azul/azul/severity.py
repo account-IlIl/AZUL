@@ -8,6 +8,16 @@ with an explanatory note rather than silently hidden.
 """
 from __future__ import annotations
 
+SEVERITY_EMOJI = {"high": "🔴", "medium": "🟡", "low": "🟢"}
+
+
+def severity_label(severity: str) -> str:
+    """Display label like '🔴 HIGH' (emoji + text, so it stays readable
+    even where emoji fonts are unavailable)."""
+    sev = (severity or "low").lower()
+    return f"{SEVERITY_EMOJI.get(sev, '⚪')} {sev.upper()}"
+
+
 BASE = {
     "file_hash": 40,
     "process_hash": 40,

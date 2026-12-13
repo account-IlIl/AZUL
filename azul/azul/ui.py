@@ -26,6 +26,7 @@ from . import __version__, engines, updater
 from . import autostart as _autostart
 from . import tray as tray_mod
 from .notify import Notifier
+from .severity import severity_label
 from .single_instance import AlreadyRunningError, SingleInstance
 from .abusech import AbuseChClient
 from .config import db_path, mask_key, resolve_api_key, save_api_key
@@ -78,6 +79,7 @@ class AzulApp:
         self._tray_thread: threading.Thread | None = None
         self._poll_tick = 0
         self.notifier = Notifier(log_cb=lambda m: self.q.put(("log", m)))
+        self._sev_images = self._make_severity_images()
 
         root.title(f"AZUL v{__version__} — abuse.ch malware scanner")
         root.geometry("1180x760")
@@ -188,6 +190,22 @@ class AzulApp:
                         tree.tag_configure(sev, background=bgc, foreground=fgc)
                     except tk.TclError:
                         pass
+
+    def _make_severity_images(self) -> dict:
+        """Colored 🔴/🟡/🟢 dots as tree item images (Tk/GDI renders the
+        emoji codepoints monochrome, so draw real colored circles)."""
+        try:
+            from PIL import Image, ImageDraw, ImageTk
+            colors = {"high": (224, 49, 49), "medium": (245, 179, 1), "low": (47, 191, 113)}
+            out = {}
+            for sev, rgb in colors.items():
+                img = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
+                d = ImageDraw.Draw(img)
+                d.ellipse([1, 1, 14, 14], fill=rgb + (255,), outline=(0, 0, 0, 90), width=1)
+                out[sev] = ImageTk.PhotoImage(img)
+            return out
+        except Exception:
+            return {}
 
     # -- layout ---------------------------------------------------------------
     def _build(self):
@@ -315,8 +333,10 @@ class AzulApp:
         self.notebook.add(tab_hist, text="History")
 
         cols = ("severity", "malware", "type", "indicator", "confidence")
-        self.tree = ttk.Treeview(tab_threats, columns=cols, show="headings", height=8)
-        for col, w in (("severity", 75), ("malware", 155), ("type", 125), ("indicator", 330), ("confidence", 85)):
+        self.tree = ttk.Treeview(tab_threats, columns=cols, show="tree headings", height=8)
+        self.tree.column("#0", width=22, minwidth=22, stretch=False)
+        self.tree.heading("#0", text="")
+        for col, w in (("severity", 100), ("malware", 140), ("type", 125), ("indicator", 320), ("confidence", 85)):
             self.tree.heading(col, text=col.capitalize())
             self.tree.column(col, width=w)
         # severity row colours are set by _apply_theme() (dark/light aware)
@@ -378,8 +398,10 @@ class AzulApp:
         self.scan_tree.pack(fill="x")
         ttk.Label(tab_hist, text="Recent detections").pack(anchor="w", pady=(8, 2))
         det_cols = ("when", "severity", "malware", "kind", "indicator")
-        self.det_tree = ttk.Treeview(tab_hist, columns=det_cols, show="headings", height=7)
-        for col, w in (("when", 140), ("severity", 75), ("malware", 140), ("kind", 115), ("indicator", 270)):
+        self.det_tree = ttk.Treeview(tab_hist, columns=det_cols, show="tree headings", height=7)
+        self.det_tree.column("#0", width=22, minwidth=22, stretch=False)
+        self.det_tree.heading("#0", text="")
+        for col, w in (("when", 140), ("severity", 100), ("malware", 130), ("kind", 110), ("indicator", 260)):
             self.det_tree.heading(col, text=col.capitalize())
             self.det_tree.column(col, width=w)
         det_sb = ttk.Scrollbar(tab_hist, orient="vertical", command=self.det_tree.yview)
@@ -620,8 +642,10 @@ class AzulApp:
         self.det_tree.delete(*self.det_tree.get_children())
         for d in dets:
             sev = (d.get("severity") or "low")
-            self.det_tree.insert("", "end", values=(
-                (d.get("detected_at") or "")[:19], sev.upper(), d.get("malware") or "unknown",
+            self.det_tree.insert("", "end", image=self._sev_images.get(sev), values=(
+                (d.get("detected_at") or "")[:19],
+                (sev.upper() if self._sev_images else severity_label(sev)),
+                d.get("malware") or "unknown",
                 d.get("kind") or "", d.get("indicator") or ""), tags=(sev,))
 
     def _on_kill(self):
@@ -738,7 +762,7 @@ class AzulApp:
         if not sel:
             return
         t = self._threats[int(sel[0])]
-        txt = [f"{t.title}  [{t.severity.upper()} score={t.score}]",
+        txt = [f"{t.title}  [{severity_label(t.severity)} score={t.score}]",
                f"Malware: {t.malware or 'unknown'} · threat type: {t.threat_type or '?'} · confidence: {t.confidence}%",
                f"Indicator: {t.indicator}"]
         if t.path:
@@ -764,7 +788,9 @@ class AzulApp:
         idx = len(self._threats)
         self._threats.append(t)
         self.tree.insert("", "end", iid=str(idx), text=str(idx),
-                         values=(t.severity.upper(), t.malware or "unknown", t.kind,
+                         image=self._sev_images.get(t.severity),
+                         values=((t.severity.upper() if self._sev_images else severity_label(t.severity)),
+                                 t.malware or "unknown", t.kind,
                                  t.indicator, f"{t.confidence}%"),
                          tags=(t.severity,))
 
@@ -776,7 +802,7 @@ class AzulApp:
                     self._log(str(payload))
                 elif kind == "threat":
                     self._add_threat_row(payload)
-                    self._log(f"!!! [{payload.severity.upper()}] {payload.title}: {payload.indicator}")
+                    self._log(f"!!! [{severity_label(payload.severity)}] {payload.title}: {payload.indicator}")
                     self._maybe_notify(payload)
                     by = {"high": 0, "medium": 0, "low": 0}
                     for t in self._threats:
@@ -910,7 +936,7 @@ class AzulApp:
         except Exception:
             focused = False
         if t.severity == "high" or not focused:
-            self.notifier.notify(f"[{t.severity.upper()}] {t.malware or 'Threat'} detected",
+            self.notifier.notify(f"[{severity_label(t.severity)}] {t.malware or 'Threat'} detected",
                                  f"{t.title}\n{t.indicator}", t.severity)
 
     # -- auto-update ------------------------------------------------------------
