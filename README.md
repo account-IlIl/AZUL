@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="azul/icon.png" alt="AZUL logo — metallic blue A shield" width="180">
+  <img src="azul/icon.png" alt="AZUL logo — metallic blue A shield" width="256">
 </p>
 
 # AZUL — abuse.ch threat-intelligence malware scanner
