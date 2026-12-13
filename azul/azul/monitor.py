@@ -86,6 +86,8 @@ class Monitor:
     def _take_snapshot(self) -> dict:
         snap = {}
         for fp in iter_files(self.watch_paths):
+            if self.scanner.is_self_path(fp):
+                continue  # AZUL's own data dir etc. never triggers rescans
             try:
                 st = fp.stat()
             except OSError:
@@ -124,6 +126,8 @@ class Monitor:
         need_poll = False
         for p in paths:
             pp = Path(p)
+            if self.scanner.is_self_path(pp):
+                continue  # ignore AZUL's own writes (DB, logs, lock files)
             if pp.is_dir():
                 need_poll = True  # overflow / new-dir catch-up: full snapshot diff
             elif pp.is_file():
@@ -196,15 +200,16 @@ class Monitor:
     def _setup_watcher(self):
         """Start the filesystem watcher (realtime -> polling fallback chain)."""
         try:
+            excl = self.scanner.self_dirs()
             if self.realtime:
                 w = make_watcher(self.watch_paths, self._on_watcher_changed,
-                                 self.on_log, debounce=1.5)
+                                 self.on_log, debounce=1.5, exclude_dirs=excl)
                 if w.start():
                     self._watcher = w
                     self.watcher_mode = w.mode
                     return
             w = PollingWatcher(self.watch_paths, self._on_watcher_changed,
-                               self.on_log, debounce=0.0,
+                               self.on_log, debounce=0.0, exclude_dirs=excl,
                                poll_interval=max(2.0, min(self.poll_interval, 10.0)))
             if w.start():
                 self._watcher = w

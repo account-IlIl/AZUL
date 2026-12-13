@@ -82,12 +82,13 @@ def write_json_report(report: dict, path: str | Path) -> Path:
 def render_text(report: dict) -> str:
     s = report["scan"]
     sev = s["threats_by_severity"]
+    _skipped_seg = f", self-excluded: {s['files_skipped']}" if s.get("files_skipped") else ""
     lines = [
         "=" * 72,
         f"AZUL v{report['version']} — scan report ({report['generated_at']})",
         "=" * 72,
         f"Roots scanned            : {', '.join(s['roots']) or '(none)'}",
-        f"Files scanned (hashed)   : {s['files_scanned']}   (from cache: {s['files_cached']}, errors: {s['files_errored']})",
+        f"Files scanned (hashed)   : {s['files_scanned']}   (from cache: {s['files_cached']}, errors: {s['files_errored']}{_skipped_seg})",
         f"Processes scanned        : {s['processes_scanned']}",
         f"Network conns. checked   : {s['connections_scanned']}",
         *([f"Persistence entries      : {s['persistence_entries_scanned']}"] if s.get("persistence_entries_scanned") else []),
@@ -99,13 +100,13 @@ def render_text(report: dict) -> str:
         f"Feed indicators in DB    : {report['feed'].get('total_iocs','?')}  (last updated: {report['feed'].get('last_feed_at') or 'never'})",
     ]
     if s["threat_count"] == 0:
-        lines.append("\nNo threats matched the current abuse.ch feed.")
+        lines.append("\n🔵 No threats matched the current abuse.ch feed.")
         if report["feed"].get("total_iocs", 0) == 0:
             lines.append("WARNING: feed is empty — treat this result as inconclusive.")
     for i, t in enumerate(s["threats"], 1):
         lines += [
             "",
-            f"[{i}] [{severity_label(t['severity'])} score={t['score']}] {t['title']}",
+            f"[{i}] [{severity_label(t['severity'], heuristic=(t.get('source') == 'heuristic'))} score={t['score']}] {t['title']}",
             f"    kind={t['kind']} malware={t['malware'] or '?'} threat_type={t['threat_type'] or '?'} confidence={t['confidence']}%",
             f"    indicator: {t['indicator']}",
         ]
@@ -142,10 +143,10 @@ def render_html(report: dict) -> str:
     feed = report["feed"]
     e = html.escape
 
-    def sev_badge(level):
+    def sev_badge(level, heuristic=False):
         colors = {"high": "#b3261e", "medium": "#b26a00", "low": "#3f6212"}
-        c = colors.get(level, "#555")
-        return f'<span class="badge" style="background:{c}">{e(severity_label(level))}</span>'
+        c = "#c05621" if heuristic else colors.get(level, "#555")
+        return f'<span class="badge" style="background:{c}">{e(severity_label(level, heuristic=heuristic))}</span>'
 
     rows = []
     for i, t in enumerate(s["threats"], 1):
@@ -165,7 +166,7 @@ def render_html(report: dict) -> str:
         notes = "".join(f'<p class="note">{e(n)}</p>' for n in t.get("notes", []))
         rows.append(f"""
         <article class="threat sev-{e(t['severity'])}">
-          <header>{sev_badge(t['severity'])} <h2>#{i} {e(t['title'])}</h2>
+          <header>{sev_badge(t['severity'], heuristic=(t.get('source') == 'heuristic'))} <h2>#{i} {e(t['title'])}</h2>
             <span class="score">score {e(str(t['score']))}/100</span></header>
           <p><b>Malware:</b> {e(t['malware'] or 'unknown')} &middot; <b>Type:</b> {e(t['kind'])} &middot;
              <b>Threat type:</b> {e(t['threat_type'] or '?')} &middot; <b>Confidence:</b> {e(str(t['confidence']))}% &middot;
@@ -180,7 +181,7 @@ def render_html(report: dict) -> str:
         f"<li>{e(m['name'])} — {e(str(m['count']))} indicators</li>" for m in (feed.get("top_malware") or [])
     ) or "<li>n/a</li>"
     suggestions = "".join(f"<li>{e(x)}</li>" for x in report["security_suggestions"])
-    verdict = "THREATS DETECTED" if s["threat_count"] else ("FEED EMPTY — INCONCLUSIVE" if feed.get("total_iocs", 0) == 0 else "NO MATCHES IN CURRENT FEED")
+    verdict = "🔴 THREATS DETECTED" if s["threat_count"] else ("🟠 FEED EMPTY — INCONCLUSIVE" if feed.get("total_iocs", 0) == 0 else "🔵 NO MATCHES IN CURRENT FEED")
 
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">

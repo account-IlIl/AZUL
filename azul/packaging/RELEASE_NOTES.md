@@ -1,7 +1,7 @@
 <!-- Release notes source of truth (used by .github/workflows/release.yml).
      Update the version heading + "What's new" section for each release. -->
 
-# AZUL v1.3.3
+# AZUL v1.3.4
 
 AZUL is a Windows malware scanner powered by live [abuse.ch](https://hunting.abuse.ch/api/) threat intelligence (ThreatFox, MalwareBazaar, URLhaus, plus the Hunting false-positive list) — this release is the current, cumulative build.
 
@@ -12,6 +12,13 @@ AZUL is a Windows malware scanner powered by live [abuse.ch](https://hunting.abu
 ## 🧹 What's new in v1.3.2
 
 - **Repository reorganization** — all source now lives in the top-level `azul/` folder (mirroring the KYRO repo layout); the repo root contains only `README.md`, `LICENSE`, and `.github/`. No functional changes
+
+## 🟠 What's new in v1.3.4
+
+- **Heuristic vs confirmed severity colors** — 🟠 orange marks heuristic-only detections (YARA, unsigned-exe, persistence heuristics, fuzzy variants) while 🔴🟡🟢 stay reserved for IoC-confirmed severities; 🔵 marks clean/informational status (e.g. “no threats matched”)
+- **AZUL never flags itself** — its own package, install directory, extraction temp dir, and data directory (`~/.azul`) are excluded from scans, process checks, persistence checks, and watched-folder rescans
+- **UI polish** — grouped Checks panel, capitalized stat cards, startup log summary
+- **Bug fix** — emoji in CLI output no longer crashes on legacy cp1252 consoles (UTF-8 stdio reconfiguration)
 
 ## 🔧 What's new in v1.3.1
 

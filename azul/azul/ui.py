@@ -86,6 +86,14 @@ class AzulApp:
         root.minsize(900, 560)
         self._build()
         self._refresh_stats()
+        try:
+            _st = self.store.stats()
+            self._log(f"AZUL v{__version__} ready — {_st['total_iocs']} IoCs loaded "
+                      f"(feed updated {_st['last_feed_at'] or 'never'}).")
+            if not _st["total_iocs"]:
+                self._log("Tip: click 'Update threat feed' (or run `azul feed`) to load intelligence.")
+        except Exception:
+            pass
         self.root.after(120, self._poll_queue)
         minimized = self._start_minimized_param or self._prefs.get("start_minimized", False)
         tray_ok = self._start_tray_icon() if (self.opt_background.get() or minimized) else False
@@ -196,7 +204,8 @@ class AzulApp:
         emoji codepoints monochrome, so draw real colored circles)."""
         try:
             from PIL import Image, ImageDraw, ImageTk
-            colors = {"high": (224, 49, 49), "medium": (245, 179, 1), "low": (47, 191, 113)}
+            colors = {"high": (224, 49, 49), "medium": (245, 179, 1), "low": (47, 191, 113),
+                      "heuristic": (237, 125, 49)}
             out = {}
             for sev, rgb in colors.items():
                 img = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
@@ -258,7 +267,7 @@ class AzulApp:
         ttk.Label(left, text="Get a free key: https://auth.abuse.ch/", style="Muted.TLabel").pack(anchor="w", pady=(0, 4))
 
         ttk.Label(left, text="Paths to scan").pack(anchor="w")
-        self.paths_list = tk.Listbox(left, height=3, selectmode="extended")
+        self.paths_list = tk.Listbox(left, height=2, selectmode="extended")
         self.paths_list.pack(fill="x", pady=(2, 4))
         for p in self._default_paths():
             self.paths_list.insert("end", str(p))
@@ -268,6 +277,8 @@ class AzulApp:
         ttk.Button(prow, text="Remove", command=self._remove_path).pack(side="left", padx=4)
         ttk.Button(prow, text="Clear", command=lambda: self.paths_list.delete(0, "end")).pack(side="left")
 
+        checks = ttk.LabelFrame(left, text="Checks", padding=(6, 2))
+        checks.pack(fill="x", pady=(5, 0))
         self.opt_feed = tk.BooleanVar(value=True)
         self.opt_proc = tk.BooleanVar(value=True)
         self.opt_net = tk.BooleanVar(value=True)
@@ -276,22 +287,22 @@ class AzulApp:
                            (self.opt_proc, "scan running processes"),
                            (self.opt_net, "check network connections"),
                            (self.opt_content, "scan text-file content for IoCs")):
-            ttk.Checkbutton(left, text=label, variable=var).pack(anchor="w", pady=(3, 0))
+            ttk.Checkbutton(checks, text=label, variable=var).pack(anchor="w", pady=(1, 0))
 
         self.opt_persist = tk.BooleanVar(value=True)
         self.opt_heur = tk.BooleanVar(value=True)
         self.opt_yara = tk.BooleanVar(value=engines.YARA_AVAILABLE)
         self.opt_clamav = tk.BooleanVar(value=False)
-        ttk.Checkbutton(left, text="check persistence points", variable=self.opt_persist).pack(anchor="w", pady=(3, 0))
-        ttk.Checkbutton(left, text="flag unsigned executables (heuristic)", variable=self.opt_heur).pack(anchor="w", pady=(3, 0))
+        ttk.Checkbutton(checks, text="check persistence points", variable=self.opt_persist).pack(anchor="w", pady=(1, 0))
+        ttk.Checkbutton(checks, text="flag unsigned executables (heuristic)", variable=self.opt_heur).pack(anchor="w", pady=(1, 0))
         yara_label = "YARA rules (heuristic)" + ("" if engines.YARA_AVAILABLE else " — install: pip install 'azul-av[engines]'")
-        yara_cb = ttk.Checkbutton(left, text=yara_label, variable=self.opt_yara)
-        yara_cb.pack(anchor="w", pady=(3, 0))
+        yara_cb = ttk.Checkbutton(checks, text=yara_label, variable=self.opt_yara)
+        yara_cb.pack(anchor="w", pady=(1, 0))
         if not engines.YARA_AVAILABLE:
             yara_cb.state(["disabled"])
         clam_label = "ClamAV second engine" + ("" if engines.clamav_binary() else " — clamscan not found")
-        clam_cb = ttk.Checkbutton(left, text=clam_label, variable=self.opt_clamav)
-        clam_cb.pack(anchor="w", pady=(3, 0))
+        clam_cb = ttk.Checkbutton(checks, text=clam_label, variable=self.opt_clamav)
+        clam_cb.pack(anchor="w", pady=(1, 0))
         if not engines.clamav_binary():
             clam_cb.state(["disabled"])
 
@@ -317,8 +328,8 @@ class AzulApp:
         cards = ttk.Frame(right)
         cards.pack(fill="x")
         self.card_vars = {}
-        for key, label in (("total_iocs", "feed indicators"), ("files", "files scanned"),
-                           ("threats", "threats"), ("high", "high"), ("medium", "medium"), ("low", "low")):
+        for key, label in (("total_iocs", "Feed indicators"), ("files", "Files scanned"),
+                           ("threats", "Threats"), ("high", "High"), ("medium", "Medium"), ("low", "Low")):
             f = ttk.LabelFrame(cards, text=label, padding=6)
             f.pack(side="left", expand=True, fill="x", padx=3)
             v = tk.StringVar(value="—")
@@ -642,9 +653,10 @@ class AzulApp:
         self.det_tree.delete(*self.det_tree.get_children())
         for d in dets:
             sev = (d.get("severity") or "low")
-            self.det_tree.insert("", "end", image=self._sev_images.get(sev), values=(
+            _heur = (d.get("source") == "heuristic")
+            self.det_tree.insert("", "end", image=self._sev_image_for(sev, _heur), values=(
                 (d.get("detected_at") or "")[:19],
-                (sev.upper() if self._sev_images else severity_label(sev)),
+                (sev.upper() if self._sev_images else severity_label(sev, heuristic=_heur)),
                 d.get("malware") or "unknown",
                 d.get("kind") or "", d.get("indicator") or ""), tags=(sev,))
 
@@ -762,7 +774,7 @@ class AzulApp:
         if not sel:
             return
         t = self._threats[int(sel[0])]
-        txt = [f"{t.title}  [{severity_label(t.severity)} score={t.score}]",
+        txt = [f"{t.title}  [{severity_label(t.severity, heuristic=(t.source == 'heuristic'))} score={t.score}]",
                f"Malware: {t.malware or 'unknown'} · threat type: {t.threat_type or '?'} · confidence: {t.confidence}%",
                f"Indicator: {t.indicator}"]
         if t.path:
@@ -784,12 +796,19 @@ class AzulApp:
         self.detail.config(state="disabled")
 
     # -- queue pump --------------------------------------------------------------
+    def _sev_image_for(self, severity, heuristic=False):
+        if heuristic:
+            return self._sev_images.get("heuristic")
+        return self._sev_images.get(severity)
+
     def _add_threat_row(self, t: Threat):
         idx = len(self._threats)
         self._threats.append(t)
+        heur = (t.source == "heuristic")
         self.tree.insert("", "end", iid=str(idx), text=str(idx),
-                         image=self._sev_images.get(t.severity),
-                         values=((t.severity.upper() if self._sev_images else severity_label(t.severity)),
+                         image=self._sev_image_for(t.severity, heur),
+                         values=((t.severity.upper() if self._sev_images
+                                  else severity_label(t.severity, heuristic=heur)),
                                  t.malware or "unknown", t.kind,
                                  t.indicator, f"{t.confidence}%"),
                          tags=(t.severity,))
@@ -802,7 +821,7 @@ class AzulApp:
                     self._log(str(payload))
                 elif kind == "threat":
                     self._add_threat_row(payload)
-                    self._log(f"!!! [{severity_label(payload.severity)}] {payload.title}: {payload.indicator}")
+                    self._log(f"!!! [{severity_label(payload.severity, heuristic=(payload.source == 'heuristic'))}] {payload.title}: {payload.indicator}")
                     self._maybe_notify(payload)
                     by = {"high": 0, "medium": 0, "low": 0}
                     for t in self._threats:
@@ -864,7 +883,7 @@ class AzulApp:
                               f"{payload.processes_scanned} processes, {len(payload.threats)} threat(s) "
                               f"({payload.threats_by_severity()}) in {payload.duration_seconds:.1f}s")
                     if not payload.threats:
-                        self._log("No matches against the current feed. (Clean ≠ guaranteed safe — see report caveats.)")
+                        self._log("🔵 No matches against the current feed. (Clean ≠ guaranteed safe — see report caveats.)")
                 elif kind == "feed_done":
                     self._set_busy(False)
                     self._refresh_stats()
@@ -936,7 +955,7 @@ class AzulApp:
         except Exception:
             focused = False
         if t.severity == "high" or not focused:
-            self.notifier.notify(f"[{severity_label(t.severity)}] {t.malware or 'Threat'} detected",
+            self.notifier.notify(f"[{severity_label(t.severity, heuristic=(t.source == 'heuristic'))}] {t.malware or 'Threat'} detected",
                                  f"{t.title}\n{t.indicator}", t.severity)
 
     # -- auto-update ------------------------------------------------------------

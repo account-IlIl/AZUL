@@ -9,13 +9,22 @@ with an explanatory note rather than silently hidden.
 from __future__ import annotations
 
 SEVERITY_EMOJI = {"high": "🔴", "medium": "🟡", "low": "🟢"}
+HEURISTIC_EMOJI = "🟠"
+INFO_EMOJI = "🔵"
 
 
-def severity_label(severity: str) -> str:
-    """Display label like '🔴 HIGH' (emoji + text, so it stays readable
-    even where emoji fonts are unavailable)."""
+def severity_label(severity: str, *, heuristic: bool = False) -> str:
+    """Display label like '🔴 HIGH', or '🟠 HIGH' for heuristic-only
+    detections (unconfirmed leads vs IoC-confirmed matches). Emoji + text,
+    so it stays readable even where emoji fonts are unavailable."""
     sev = (severity or "low").lower()
-    return f"{SEVERITY_EMOJI.get(sev, '⚪')} {sev.upper()}"
+    emoji = HEURISTIC_EMOJI if heuristic else SEVERITY_EMOJI.get(sev, "⚪")
+    return f"{emoji} {sev.upper()}"
+
+
+def threat_severity_label(threat) -> str:
+    return severity_label(threat.severity,
+                          heuristic=(getattr(threat, "source", "") == "heuristic"))
 
 
 BASE = {

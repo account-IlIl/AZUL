@@ -163,7 +163,7 @@ class TrayApp:
             self.monitor = Monitor(
                 paths, self.store, self.scanner,
                 on_alert=lambda t: self._notify(
-                    f"[{severity_label(t.severity)}] {t.malware or 'threat'} detected",
+                    f"[{severity_label(t.severity, heuristic=(t.source == 'heuristic'))}] {t.malware or 'threat'} detected",
                     f"{t.indicator}\n{t.title}"),
                 on_log=lambda m: print(m, flush=True))
             self.monitor.start()

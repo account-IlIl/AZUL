@@ -326,10 +326,10 @@ def cmd_monitor(args) -> int:
                         log_cb=lambda m: print(m, flush=True))
 
     def _alert(t):
-        print(f"\n!!! [{severity_label(t.severity)}] {t.title}\n    {t.indicator} malware={t.malware} "
+        print(f"\n!!! [{severity_label(t.severity, heuristic=(t.source == 'heuristic'))}] {t.title}\n    {t.indicator} malware={t.malware} "
               f"score={t.score}\n    impact: {t.impact}", flush=True)
         if not args.no_notify:
-            notifier.notify(f"[{severity_label(t.severity)}] {t.malware or 'Threat'} detected",
+            notifier.notify(f"[{severity_label(t.severity, heuristic=(t.source == 'heuristic'))}] {t.malware or 'Threat'} detected",
                             f"{t.indicator}\n{t.title}", t.severity)
 
     scanner = Scanner(store)
@@ -408,7 +408,7 @@ def cmd_history(args) -> int:
               f"{s['duration_seconds']}s roots={', '.join(json.loads(s['roots'] or '[]'))}")
     print("\nRecent detections:")
     for d in store.recent_detections(args.limit):
-        print(f"  [{d['detected_at']}] [{severity_label(d['severity'] or 'low')}] {d['kind']} "
+        print(f"  [{d['detected_at']}] [{severity_label(d['severity'] or 'low', heuristic=(d.get('source') == 'heuristic'))}] {d['kind']} "
               f"{d['malware'] or '?'} :: {d['indicator']}")
     return 0
 
@@ -460,7 +460,7 @@ def cmd_deep_check(args) -> int:
             print("  no exact online record; no fuzzy match above threshold "
                   "(validly-signed files skip fuzzy by design).")
         for t in threats:
-            print(f"  [{severity_label(t.severity)} score={t.score}] {t.kind}: {t.title}")
+            print(f"  [{severity_label(t.severity, heuristic=(t.source == 'heuristic'))} score={t.score}] {t.kind}: {t.title}")
             print(f"      malware={t.malware or '?'} confidence={t.confidence}% source={t.source}")
             for n in t.notes:
                 print(f"      note: {n}")
@@ -725,6 +725,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
+    # Emoji labels (🔴🟡🟢🟠🔵) must never crash on legacy cp1252 consoles/pipes
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+        except Exception:
+            pass
     parser = build_parser()
     args = parser.parse_args(argv)
     # subparser SUPPRESS defaults mean flags must be honoured on the main

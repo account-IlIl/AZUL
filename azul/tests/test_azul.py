@@ -195,6 +195,13 @@ class TestSeverityAndConfig(unittest.TestCase):
         self.assertEqual(severity_label("low"), "🟢 LOW")
         self.assertEqual(severity_label("HIGH"), "🔴 HIGH")
         self.assertTrue(severity_label("bogus").startswith("⚪"))
+        self.assertEqual(severity_label("high", heuristic=True), "🟠 HIGH")
+        self.assertEqual(severity_label("low", heuristic=True), "🟠 LOW")
+        from azul.models import Threat
+        from azul.severity import threat_severity_label
+        t = Threat(kind="yara_match", severity="medium", score=60, title="x",
+                   indicator="y", source="heuristic")
+        self.assertEqual(threat_severity_label(t), "🟠 MEDIUM")
     def test_classify_bands(self):
         sev, score, impact, rem, notes = classify(
             kind="content_indicator", ioc_type="domain", threat_type="payload_delivery",
@@ -891,6 +898,35 @@ class TestSingleInstanceAndAutostart(unittest.TestCase):
             self.assertTrue(autostart.is_enabled())
         finally:
             autostart.set_enabled(False)
+
+
+class TestSelfExclusion(unittest.TestCase):
+    def test_never_flags_own_dirs(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            base = Path(d)
+            store = IOCStore(base / ".azul" / "t.db")
+            scanner = Scanner(store)
+            # package dir + data dir are self paths; ordinary temp files are not
+            import azul as _pkg
+            self.assertTrue(scanner.is_self_path(Path(_pkg.__file__).parent / "scanner.py"))
+            self.assertTrue(scanner.is_self_path(base / ".azul" / "azul.db"))
+            outside = base / "outside.bin"
+            outside.write_bytes(b"hello")
+            self.assertFalse(scanner.is_self_path(outside))
+            # a matching-hash file inside .azul is skipped, never flagged
+            evil = base / ".azul" / "evil.bin"
+            evil.write_bytes(b"self-evil")
+            h = hashlib.sha256(b"self-evil").hexdigest()
+            store.upsert_iocs([IOCRecord(source="t", value=h, ioc_type="sha256",
+                                         malware="SelfFam", confidence=99)])
+            scan_dir = base / ".azul" / "data"
+            scan_dir.mkdir(exist_ok=True)
+            (scan_dir / "evil2.bin").write_bytes(b"self-evil")
+            res = scanner.scan_paths([scan_dir], scan_processes_flag=False,
+                                     scan_network_flag=False, use_cache=False)
+            self.assertEqual(res.threats, [])
+            self.assertGreaterEqual(res.files_skipped, 1)
+            store.close()
 
 
 class TestGuiTheme(unittest.TestCase):

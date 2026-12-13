@@ -119,6 +119,56 @@ class Scanner:
         self._yara_loaded = False
         self._yara_rules_cache = None
         self._yara_errors: list = []
+        self._self_dirs_cache: list | None = None
+
+    def self_dirs(self) -> list:
+        """Directories AZUL must never flag as threats (itself): the package
+        dir + source folder, its data dir (~/.azul), the frozen install dir
+        and one-file extraction dir (_MEIPASS)."""
+        if self._self_dirs_cache is not None:
+            return self._self_dirs_cache
+        dirs: list[str] = []
+
+        def add(p):
+            try:
+                s = os.path.normcase(str(Path(p).resolve()))
+            except Exception:
+                return
+            if s not in dirs:
+                dirs.append(s)
+
+        pkg = Path(__file__).resolve().parent
+        add(pkg)
+        add(pkg.parent)
+        try:
+            from .config import default_data_dir
+            add(default_data_dir())
+        except Exception:
+            pass
+        try:
+            store_parent = Path(self.store.path).resolve().parent
+            if store_parent.name.lower() == ".azul":
+                add(store_parent)
+        except Exception:
+            pass
+        if getattr(sys, "frozen", False):
+            add(Path(sys.executable).resolve().parent)
+            meipass = getattr(sys, "_MEIPASS", None)
+            if meipass:
+                add(meipass)
+        self._self_dirs_cache = dirs
+        return dirs
+
+    def is_self_path(self, path) -> bool:
+        try:
+            p = os.path.normcase(str(Path(path).absolute()))
+        except Exception:
+            return False
+        for d in self.self_dirs():
+            base = d.rstrip("\\/")
+            if p == base or p.startswith(base + "\\") or p.startswith(base + "/"):
+                return True
+        return False
 
     def _log(self, msg):
         if self.log_cb:
@@ -470,6 +520,11 @@ class Scanner:
                     target_exp = tgt
                     tpath = Path(tgt)
                     eff_command = f'"{tgt}" {args}'.strip()
+            # never flag AZUL's own autostart/service entries (checked before
+            # any hashing so self-entries are skipped entirely)
+            if self.is_self_path(target_exp) or (
+                    (e.name or "").upper() == "AZUL" and "azul" in eff_command.lower()):
+                continue
             hashes = None
             ioc_threats = []
             if tpath is not None and tpath.is_file():
@@ -535,7 +590,14 @@ class Scanner:
             if yara_rules is None and self._yara_errors:
                 result.errors.append("YARA unavailable: " + "; ".join(self._yara_errors[:2]))
 
-        files = list(iter_files(roots, max_size=max_file_size, extensions=ext_set, cancel=self.cancel))
+        all_files = list(iter_files(roots, max_size=max_file_size, extensions=ext_set, cancel=self.cancel))
+        # AZUL never flags itself: skip its own package/install/data dirs
+        files = []
+        for fp in all_files:
+            if self.is_self_path(fp):
+                result.files_skipped += 1
+            else:
+                files.append(fp)
         unsigned_candidates: list = []
         deep_candidates: list = []
         home_str = str(Path.home())
@@ -787,12 +849,24 @@ class Scanner:
     def scan_processes(self, result: ScanResult | None = None) -> list:
         threats = []
         hashed_paths: dict[str, list] = {}
+        own_pids = {os.getpid()}
+        try:
+            import psutil as _ps
+            _parent = _ps.Process(os.getpid()).parent()
+            if _parent is not None:
+                own_pids.add(_parent.pid)  # one-file bootloader parent
+        except Exception:
+            pass
         for proc in self.enum_processes():
             if self.cancel.is_set():
                 break
             if result is not None:
                 result.processes_scanned += 1
+            if proc.get("pid") in own_pids:
+                continue  # never flag AZUL's own process(es)
             exe = proc.get("exe")
+            if exe and self.is_self_path(exe):
+                continue
             if not exe or not Path(exe).exists() or Path(exe).is_dir():
                 continue
             if exe in hashed_paths:

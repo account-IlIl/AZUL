@@ -33,9 +33,17 @@ def diff_snapshots(old: dict, new: dict) -> tuple:
     return changed, removed
 
 
-def take_snapshot(roots, max_size=None) -> dict:
+def take_snapshot(roots, max_size=None, exclude_dirs=None) -> dict:
     snap = {}
+    excl = [os.path.normcase(str(Path(d).absolute())).rstrip("\\/") for d in (exclude_dirs or [])]
+
+    def _excluded(fp):
+        p = os.path.normcase(str(Path(fp).absolute()))
+        return any(p == d or p.startswith(d + "\\") or p.startswith(d + "/") for d in excl)
+
     for fp in iter_files(roots, max_size=max_size):
+        if excl and _excluded(fp):
+            continue
         try:
             st = fp.stat()
             snap[str(fp)] = (st.st_size, st.st_mtime_ns)
@@ -51,11 +59,13 @@ class WatcherUnavailable(RuntimeError):
 class _BaseWatcher:
     mode = "base"
 
-    def __init__(self, roots, on_changed, on_log=None, debounce: float = DEFAULT_DEBOUNCE):
+    def __init__(self, roots, on_changed, on_log=None, debounce: float = DEFAULT_DEBOUNCE,
+                 exclude_dirs=None):
         self.roots = [str(r) for r in roots]
         self.on_changed = on_changed
         self.on_log = on_log
         self.debounce = float(debounce)
+        self.exclude_dirs = list(exclude_dirs or [])
         self._stop = threading.Event()
         self._pending: dict[str, float] = {}
         self._lock = threading.Lock()
@@ -114,7 +124,7 @@ class PollingWatcher(_BaseWatcher):
         self._snapshot: dict = {}
 
     def start(self) -> bool:
-        self._snapshot = take_snapshot(self.roots)
+        self._snapshot = take_snapshot(self.roots, exclude_dirs=self.exclude_dirs)
         self._stop.clear()
         self._thread = threading.Thread(target=self._run, name="azul-pollwatch", daemon=True)
         self._thread.start()
@@ -126,7 +136,7 @@ class PollingWatcher(_BaseWatcher):
             if self._stop.wait(self.poll_interval):
                 break
             try:
-                new = take_snapshot(self.roots)
+                new = take_snapshot(self.roots, exclude_dirs=self.exclude_dirs)
             except Exception as e:
                 self._log(f"[watcher] snapshot error: {e}")
                 continue
@@ -377,12 +387,12 @@ class LinuxWatcher(_BaseWatcher):
 
 
 def make_watcher(roots, on_changed, on_log=None, debounce: float = DEFAULT_DEBOUNCE,
-                 realtime: bool = True) -> _BaseWatcher:
+                 realtime: bool = True, exclude_dirs=None) -> _BaseWatcher:
     """Pick the best available backend. Falls back to polling on any failure
     at construction/start time (start() failures are the caller's cue to
     retry with PollingWatcher — Monitor does exactly that)."""
     if realtime and sys.platform.startswith("win"):
-        return WindowsWatcher(roots, on_changed, on_log, debounce=debounce)
+        return WindowsWatcher(roots, on_changed, on_log, debounce=debounce, exclude_dirs=exclude_dirs)
     if realtime and sys.platform.startswith("linux"):
-        return LinuxWatcher(roots, on_changed, on_log, debounce=debounce)
-    return PollingWatcher(roots, on_changed, on_log, debounce=debounce)
+        return LinuxWatcher(roots, on_changed, on_log, debounce=debounce, exclude_dirs=exclude_dirs)
+    return PollingWatcher(roots, on_changed, on_log, debounce=debounce, exclude_dirs=exclude_dirs)

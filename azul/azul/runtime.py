@@ -163,10 +163,12 @@ def prepare_cli_stdio() -> None:
 
         out_fd = wrap_handle(-11 & 0xFFFFFFFF, os.O_WRONLY)  # STD_OUTPUT_HANDLE
         if out_fd is not None:
-            sys.stdout = os.fdopen(out_fd, "w", buffering=1, closefd=False)
+            sys.stdout = os.fdopen(out_fd, "w", buffering=1, closefd=False,
+                                   encoding="utf-8", errors="backslashreplace")
             err_fd = wrap_handle(-12 & 0xFFFFFFFF, os.O_WRONLY)  # STD_ERROR_HANDLE
             if err_fd is not None:
-                sys.stderr = os.fdopen(err_fd, "w", buffering=1, closefd=False)
+                sys.stderr = os.fdopen(err_fd, "w", buffering=1, closefd=False,
+                                       encoding="utf-8", errors="backslashreplace")
             return
         attached = k32.AttachConsole(-1)  # ATTACH_PARENT_PROCESS
         if not attached:
@@ -174,7 +176,8 @@ def prepare_cli_stdio() -> None:
         for stream in ("stdout", "stderr"):
             try:
                 handle = os.open("CONOUT$", os.O_WRONLY)
-                setattr(sys, stream, os.fdopen(handle, "w", buffering=1, closefd=False))
+                setattr(sys, stream, os.fdopen(handle, "w", buffering=1, closefd=False,
+                                               encoding="utf-8", errors="backslashreplace"))
             except Exception:
                 pass
         try:
