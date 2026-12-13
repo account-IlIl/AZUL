@@ -15,16 +15,32 @@ import sys
 
 def canonical_path(p) -> str:
     """Absolute, case-normalised path with 8.3 short names (e.g. RUNNER~1 in
-    CI TEMP dirs) expanded to long form, for reliable prefix comparisons."""
+    CI TEMP dirs) expanded to long form, for reliable prefix comparisons.
+
+    GetLongPathNameW fails when the tail doesn't exist, so only the longest
+    existing prefix is expanded and the remainder re-appended."""
     s = os.path.normcase(os.path.abspath(str(p)))
     if sys.platform.startswith("win") and "~" in s:
         try:
             import ctypes
-            needed = ctypes.windll.kernel32.GetLongPathNameW(s, None, 0)
+            k32 = ctypes.windll.kernel32
+            k32.GetLongPathNameW.restype = ctypes.c_ulong
+            k32.GetLongPathNameW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_ulong]
+            prefix, suffix = s, ""
+            while prefix and not os.path.exists(prefix):
+                parent, tail = os.path.split(prefix)
+                if parent == prefix:
+                    break
+                suffix = os.path.join(tail, suffix) if suffix else tail
+                prefix = parent
+            needed = k32.GetLongPathNameW(prefix, None, 0)
             if needed:
                 buf = ctypes.create_unicode_buffer(needed)
-                if ctypes.windll.kernel32.GetLongPathNameW(s, buf, needed):
-                    return os.path.normcase(str(buf.value))
+                if k32.GetLongPathNameW(prefix, buf, needed):
+                    expanded = str(buf.value)
+                    if suffix:
+                        expanded = os.path.join(expanded, suffix)
+                    return os.path.normcase(expanded)
         except Exception:
             pass
     return s
