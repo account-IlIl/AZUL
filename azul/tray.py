@@ -23,8 +23,44 @@ except Exception:
     TRAY_AVAILABLE = False
 
 
+def logo_candidates() -> list:
+    """Where the AZUL logo (icon.png) may live: repo root (source), frozen
+    bundle (_MEIPASS), cwd, or the user data dir."""
+    import sys as _sys
+    cands = [Path(__file__).resolve().parent.parent / "icon.png",
+             Path.cwd() / "icon.png",
+             Path.home() / ".azul" / "icon.png"]
+    meipass = getattr(_sys, "_MEIPASS", None)
+    if meipass:
+        cands.insert(0, Path(meipass) / "icon.png")
+    return cands
+
+
+def load_logo_image(size: int | None = None):
+    """Load the AZUL logo (PIL Image, RGBA), optionally thumbnailed to size.
+    Returns None when Pillow or the file is unavailable."""
+    if Image is None:
+        return None
+    for cand in logo_candidates():
+        try:
+            if cand.is_file():
+                img = Image.open(cand).convert("RGBA")
+                if size:
+                    img = img.copy()
+                    img.thumbnail((size, size), Image.LANCZOS)
+                return img
+        except Exception:
+            continue
+    return None
+
+
 def make_icon_image(size: int = 64):
-    """Draw the AZUL tray emblem (dark rounded tile, blue A). Pure PIL."""
+    """AZUL tray emblem: the branding logo when available, else a drawn tile."""
+    logo = load_logo_image(size)
+    if logo is not None:
+        canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        canvas.paste(logo, ((size - logo.width) // 2, (size - logo.height) // 2), logo)
+        return canvas
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     d.rounded_rectangle([2, 2, size - 3, size - 3], radius=max(6, size // 6),

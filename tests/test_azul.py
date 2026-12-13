@@ -582,6 +582,18 @@ class TestDaemonAndTrayGuards(unittest.TestCase):
             _d.clear_pid(Path(d))
             self.assertIsNone(_d.read_pid(Path(d)))
 
+    def test_logo_loading(self):
+        try:
+            import PIL  # noqa: F401
+        except Exception:
+            self.skipTest("Pillow not installed")
+        from azul.tray import load_logo_image, make_icon_image
+        img = load_logo_image(64)
+        self.assertIsNotNone(img, "repo-root icon.png should load")
+        self.assertLessEqual(max(img.size), 64)
+        canvas = make_icon_image(64)
+        self.assertEqual(canvas.size, (64, 64))
+
     def test_tray_icon_image_and_app(self):
         try:
             import pystray  # noqa: F401

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="icon.png" alt="AZUL logo — metallic blue A shield" width="180">
+</p>
+
 # AZUL — abuse.ch threat-intelligence malware scanner
 
 AZUL scans local files, running processes and network connections against

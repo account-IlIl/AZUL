@@ -8,7 +8,10 @@ from PyInstaller.utils.hooks import collect_all
 
 ROOT = os.path.dirname(SPECPATH)  # repo root (this spec lives in packaging/)
 
-datas = [(os.path.join(ROOT, "azul", "rules"), "azul/rules")]
+datas = [
+    (os.path.join(ROOT, "azul", "rules"), "azul/rules"),
+    (os.path.join(ROOT, "icon.png"), "."),  # branding logo -> _MEIPASS/icon.png
+]
 binaries = []
 hiddenimports = [
     "azul", "azul.cli", "azul.ui", "azul.tray", "azul.service", "azul.daemon",

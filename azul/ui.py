@@ -140,6 +140,11 @@ class AzulApp:
             pass
 
         self.root.configure(bg=p["bg"])
+        if getattr(self, "logo_label", None) is not None:
+            try:
+                self.logo_label.configure(bg=p["panel"])
+            except Exception:
+                pass
         # Listbox (no -insertbackground option) vs Text widgets (caret colour)
         if getattr(self, "paths_list", None) is not None:
             self.paths_list.configure(bg=p["field"], fg=p["fg"],
@@ -170,8 +175,22 @@ class AzulApp:
     def _build(self):
         root = self.root
         self.dark_var = tk.BooleanVar(value=True)  # dark mode by default
-        header = ttk.Frame(root, padding=(12, 8))
+        header = ttk.Frame(root, padding=(12, 5))
         header.pack(fill="x")
+        self.logo_label = None
+        self._logo_photo = None
+        try:
+            from PIL import ImageTk
+            self._logo_photo = ImageTk.PhotoImage(tray_mod.make_icon_image(40))
+            self.logo_label = tk.Label(header, image=self._logo_photo, borderwidth=0)
+            self.logo_label.pack(side="left", padx=(0, 8))
+            try:
+                root.iconphoto(False, self._logo_photo)
+            except Exception:
+                pass
+        except Exception:
+            self.logo_label = None
+            self._logo_photo = None
         ttk.Label(header, text="AZUL", font=("Segoe UI", 22, "bold"), style="Accent.TLabel").pack(side="left")
         ttk.Label(header, text="  abuse.ch threat-intelligence scanner",
                   font=("Segoe UI", 10), style="Muted.TLabel").pack(side="left")
@@ -255,9 +274,9 @@ class AzulApp:
         # to keep this panel within the default window height.
 
         self.progress = ttk.Progressbar(left, mode="indeterminate")
-        self.progress.pack(fill="x", pady=(4, 0))
+        self.progress.pack(fill="x", pady=(3, 0))
         ttk.Label(left, text="Never auto-deletes; quarantine is explicit.",
-                  style="Muted.TLabel", justify="left").pack(anchor="w", pady=(4, 0))
+                  style="Muted.TLabel", justify="left").pack(anchor="w", pady=(3, 0))
 
         cards = ttk.Frame(right)
         cards.pack(fill="x")
