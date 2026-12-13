@@ -3,7 +3,7 @@
 ; Keep MyAppVersion in sync with pyproject.toml / azul/__init__.py.
 
 #define MyAppName "AZUL"
-#define MyAppVersion "1.1.1"
+#define MyAppVersion "1.1.2"
 #define MyAppPublisher "AZUL contributors"
 #define MyAppExeName "AZUL.exe"
 
@@ -35,6 +35,7 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 
 [Files]
 Source: "..\dist\AZUL.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\AZUL-CLI.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\AZUL"; Filename: "{app}\{#MyAppExeName}"

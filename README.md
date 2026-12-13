@@ -58,11 +58,12 @@ azul scan                                   # quick scan: Downloads+Desktop+Docu
 
 ### Installer / standalone exe (Windows, recommended)
 
-Download **`AZUL-Setup.exe`** (or the standalone `AZUL.exe`) from the
+Download **`AZUL-Setup.exe`** (or the standalone exes) from the
 [latest GitHub Release](https://github.com/account-IlIl/AZUL/releases) and
-run it — no Python needed. Double-clicking `AZUL.exe` opens the GUI;
-running it from a terminal with arguments (`AZUL.exe scan ...`,
-`AZUL.exe monitor ...`, `AZUL.exe daemon ...`) uses the CLI. The build is
+run it — no Python needed. Double-clicking `AZUL.exe` opens the GUI (no
+console window); for terminal use, `AZUL-CLI.exe` is the console build
+(`AZUL-CLI.exe scan ...`, `monitor`, `daemon`, `service`, …) — same
+python/pythonw pairing as CPython. The build is
 not code-signed, so SmartScreen may warn: *More info → Run anyway*.
 Your data/feeds live in `%USERPROFILE%\.azul` regardless of install method,
 and uninstalling leaves that folder intact.

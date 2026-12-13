@@ -35,6 +35,11 @@ def _free_console():
         return
     try:
         import ctypes
+        # Hide first: with the console bootloader the one-file parent process
+        # stays attached, which would otherwise keep the window visible.
+        hwnd = ctypes.windll.kernel32.GetConsoleWindow()
+        if hwnd:
+            ctypes.windll.user32.ShowWindow(hwnd, 0)  # SW_HIDE
         ctypes.windll.kernel32.FreeConsole()
     except Exception:
         pass
@@ -68,6 +73,11 @@ def main() -> int:
     if wants_cli(argv):
         if _subcommand(argv) == "tray":
             _free_console_and_null_stdio()
+        else:
+            # windowed bootloader: rebind inherited pipe/file handles or
+            # attach to the parent terminal so CLI output lands correctly
+            from azul.runtime import prepare_cli_stdio
+            prepare_cli_stdio()
         from azul.cli import main as cli_main
         return cli_main(argv)
 

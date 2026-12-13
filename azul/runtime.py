@@ -33,8 +33,21 @@ def wants_cli(argv: list) -> bool:
 
 
 def self_command(*args) -> list:
-    """Command line to re-invoke AZUL itself (frozen exe or `python -m azul`)."""
+    """Command line to re-invoke AZUL itself (frozen exe or `python -m azul`).
+
+    Frozen builds ship two exes (python/pythonw pattern): AZUL.exe (windowed,
+    for GUI) and AZUL-CLI.exe (console, for CLI/daemon/service children whose
+    stdio must reach pipes/log files). Prefer the sibling matching the mode.
+    """
     if is_frozen():
+        from pathlib import Path
+        here = Path(sys.executable).resolve().parent
+        wants_gui = any(str(a) == "gui" for a in args)
+        preferred = ("AZUL.exe", "AZUL-CLI.exe") if wants_gui else ("AZUL-CLI.exe", "AZUL.exe")
+        for name in preferred:
+            cand = here / name
+            if cand.exists():
+                return [str(cand), *[str(a) for a in args]]
         return [sys.executable, *[str(a) for a in args]]
     return [sys.executable, "-m", "azul", *[str(a) for a in args]]
 
@@ -80,23 +93,31 @@ def prepare_cli_stdio() -> None:
         import ctypes
         import msvcrt
         k32 = ctypes.windll.kernel32
+        # Correct pointer-sized signatures are essential: with the default
+        # int restype, 64-bit HANDLEs get truncated and detection fails.
+        k32.GetStdHandle.restype = ctypes.c_void_p
+        k32.GetStdHandle.argtypes = [ctypes.c_ulong]
+        k32.GetFileType.restype = ctypes.c_ulong
+        k32.GetFileType.argtypes = [ctypes.c_void_p]
+        k32.AttachConsole.restype = ctypes.c_int
+        k32.AttachConsole.argtypes = [ctypes.c_ulong]
+        k32.AllocConsole.restype = ctypes.c_int
         FILE_TYPE_UNKNOWN, FILE_TYPE_CHAR = 0, 2
         INVALID = ctypes.c_void_p(-1).value
 
         def wrap_handle(std_id, mode):
             h = k32.GetStdHandle(std_id)
             if not h or h == INVALID:
-                return False
+                return None
             if k32.GetFileType(h) in (FILE_TYPE_UNKNOWN, FILE_TYPE_CHAR):
-                return False
-            fd = msvcrt.open_osfhandle(h, mode)
-            return fd
+                return None
+            return msvcrt.open_osfhandle(h, mode)
 
-        out_fd = wrap_handle(-11, os.O_WRONLY)  # STD_OUTPUT_HANDLE
-        if out_fd:
+        out_fd = wrap_handle(-11 & 0xFFFFFFFF, os.O_WRONLY)  # STD_OUTPUT_HANDLE
+        if out_fd is not None:
             sys.stdout = os.fdopen(out_fd, "w", buffering=1, closefd=False)
-            err_fd = wrap_handle(-12, os.O_WRONLY)  # STD_ERROR_HANDLE
-            if err_fd:
+            err_fd = wrap_handle(-12 & 0xFFFFFFFF, os.O_WRONLY)  # STD_ERROR_HANDLE
+            if err_fd is not None:
                 sys.stderr = os.fdopen(err_fd, "w", buffering=1, closefd=False)
             return
         attached = k32.AttachConsole(-1)  # ATTACH_PARENT_PROCESS

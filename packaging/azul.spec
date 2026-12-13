@@ -47,6 +47,22 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 
+common = dict(
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    upx_exclude=[],
+    runtime_tmpdir=None,
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+    icon=os.path.join(SPECPATH, "azul.ico"),
+)
+
+# GUI-first binary: windowed bootloader (never shows a console window).
 exe = EXE(
     pyz,
     a.scripts,
@@ -54,19 +70,19 @@ exe = EXE(
     a.datas,
     [],
     name="AZUL",
-    debug=False,
-    bootloader_ignore_signals=False,
-    strip=False,
-    upx=False,
-    upx_exclude=[],
-    runtime_tmpdir=None,
-    console=True,  # console bootloader: reliable stdio inheritance for CLI modes;
-    # the entry shim calls FreeConsole() immediately for GUI/tray launches
-    # (brief flash during one-file extraction, then hidden).
-    disable_windowed_traceback=False,
-    argv_emulation=False,
-    target_arch=None,
-    codesign_identity=None,
-    entitlements_file=None,
-    icon=os.path.join(SPECPATH, "azul.ico"),
+    console=False,
+    **common,
+)
+
+# Console binary for terminal/daemon/service use (reliable stdio inheritance):
+#   AZUL-CLI.exe scan|monitor|daemon|service|tray ...
+exe_cli = EXE(
+    pyz,
+    a.scripts,
+    a.binaries,
+    a.datas,
+    [],
+    name="AZUL-CLI",
+    console=True,
+    **common,
 )

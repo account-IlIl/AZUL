@@ -36,10 +36,12 @@ jobs:
       - name: Build AZUL.exe (PyInstaller one-file)
         working-directory: src
         run: pyinstaller packaging/azul.spec --noconfirm
-      - name: Smoke-test the frozen exe (CLI mode)
+      - name: Smoke-test the frozen exes (CLI mode)
         working-directory: src
         shell: bash
-        run: ./dist/AZUL.exe --version
+        run: |
+          test "$(./dist/AZUL-CLI.exe --version)" = "AZUL 1.1.2"
+          ./dist/AZUL.exe --version || true
       - name: Build installer (Inno Setup)
         working-directory: src
         shell: bash
@@ -55,7 +57,7 @@ jobs:
         working-directory: src
         shell: bash
         run: |
-          cd dist && sha256sum AZUL.exe ../packaging/Output/AZUL-Setup.exe | sed 's|../packaging/Output/||' > ../SHA256SUMS.txt && cat ../SHA256SUMS.txt
+          cd dist && sha256sum AZUL.exe AZUL-CLI.exe ../packaging/Output/AZUL-Setup.exe | sed 's|../packaging/Output/||' > ../SHA256SUMS.txt && cat ../SHA256SUMS.txt
       - name: Upload artifacts (workflow_dispatch)
         if: github.ref_type != 'tag'
         uses: actions/upload-artifact@v4
@@ -63,6 +65,7 @@ jobs:
           name: AZUL-windows
           path: |
             src/dist/AZUL.exe
+            src/dist/AZUL-CLI.exe
             src/packaging/Output/AZUL-Setup.exe
             src/SHA256SUMS.txt
       - name: Publish GitHub Release (tags)
@@ -74,5 +77,6 @@ jobs:
           generate_release_notes: true
           files: |
             src/dist/AZUL.exe
+            src/dist/AZUL-CLI.exe
             src/packaging/Output/AZUL-Setup.exe
             src/SHA256SUMS.txt
