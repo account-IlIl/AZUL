@@ -3,7 +3,7 @@
 ; Keep MyAppVersion in sync with pyproject.toml / azul/__init__.py.
 
 #define MyAppName "AZUL"
-#define MyAppVersion "1.1.4"
+#define MyAppVersion "1.2.0"
 #define MyAppPublisher "AZUL contributors"
 #define MyAppExeName "AZUL.exe"
 

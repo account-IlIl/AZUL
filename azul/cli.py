@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import json
+import os
 import re
 import sys
 import time
@@ -502,6 +503,83 @@ def cmd_service(args) -> int:
     return _service.main(["azul-service", args.action])
 
 
+def cmd_update(args) -> int:
+    from . import __version__ as _ver
+    from . import updater, runtime as _runtime
+    data_dir = _data_dir(args)
+    info, latest, err = updater.check_for_update(_ver, data_dir, force=True)
+    if err and not info:
+        print(f"Update check failed: {err}", file=sys.stderr)
+        return 1
+    if not info:
+        print(f"AZUL {_ver} is up to date." + (f" (latest release: {latest})" if latest else ""))
+        return 0
+    print(f"Update available: AZUL {_ver} -> {info.version} ({info.name})")
+    print(f"  {info.html_url}")
+    if args.check:
+        return 0
+    if not args.apply:
+        try:
+            ans = input("Download and install now? [y/N] ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            ans = ""
+        if ans not in ("y", "yes"):
+            print("Skipped. Re-run with --apply to install, or `azul update` later.")
+            return 0
+
+    installed = updater.is_installed()
+    mode = "portable" if args.portable else ("setup" if installed else "portable")
+    if mode == "portable" and not _runtime.is_frozen():
+        print("Portable self-replace needs the frozen AZUL.exe; "
+              "use the Setup installer instead (re-run without --portable).", file=sys.stderr)
+        return 1
+
+    import tempfile as _tf
+    tmpdir = Path(_tf.mkdtemp(prefix="azul-update-"))
+    try:
+        sums = updater.fetch_sums(info)
+    except Exception as e:
+        print(f"Could not fetch release checksums: {e}", file=sys.stderr)
+        return 1
+
+    def grab(asset_name):
+        asset = info.assets.get(asset_name)
+        if not asset:
+            raise RuntimeError(f"release has no {asset_name} asset")
+        dest = tmpdir / asset_name
+        print(f"Downloading {asset_name} ({asset['size'] / 1e6:.1f} MB)…")
+        sha = updater.download_asset(
+            asset["url"], dest,
+            progress_cb=lambda d, t: print(f"\r  {d / 1e6:.1f} MB" + (f" / {t / 1e6:.1f} MB" if t else ""), end="", flush=True))
+        print()
+        expected = sums.get(asset_name)
+        if expected and sha.lower() != expected.lower():
+            raise RuntimeError(f"checksum mismatch for {asset_name} — aborting install")
+        print(f"  verified SHA-256 ✓")
+        return dest
+
+    try:
+        if mode == "setup":
+            setup_path = grab("AZUL-Setup.exe")
+            print("Launching installer (elevated, silent in-place upgrade)… "
+                  "approve the UAC prompt if shown. AZUL will restart via the installer finish page.")
+            ok = updater.launch_setup_installer(setup_path)
+            print("Installer launched." if ok else "Installer launch FAILED.")
+            return 0 if ok else 1
+        # portable self-replace (frozen exe only)
+        main_new = grab("AZUL.exe")
+        new_files = {main_new: Path(sys.executable)}
+        cli_target = Path(sys.executable).with_name("AZUL-CLI.exe")
+        if cli_target.exists():
+            new_files[grab("AZUL-CLI.exe")] = cli_target
+        script = updater.portable_replace(new_files, os.getpid(), Path(sys.executable))
+        print(f"Update staged ({script}). AZUL will close now, replace its exe, and relaunch.")
+        return 0
+    except Exception as e:
+        print(f"Update failed: {e}", file=sys.stderr)
+        return 1
+
+
 def cmd_gui(args) -> int:
     from .ui import main as gui_main
     return gui_main(data_dir=_data_dir(args), api_key=getattr(args, "api_key", None))
@@ -628,6 +706,13 @@ def build_parser() -> argparse.ArgumentParser:
     common(sp)
     sp.add_argument("action", choices=["install", "start", "stop", "remove", "status"])
     sp.set_defaults(func=cmd_service)
+
+    sp = sub.add_parser("update", help="check GitHub for the latest AZUL release and optionally install it")
+    common(sp)
+    sp.add_argument("--check", action="store_true", help="only report whether an update exists")
+    sp.add_argument("--apply", action="store_true", help="download + install without prompting")
+    sp.add_argument("--portable", action="store_true", help="replace the running exe(s) in place instead of using the Setup installer")
+    sp.set_defaults(func=cmd_update)
 
     sp = sub.add_parser("gui", help="launch the AZUL desktop interface")
     common(sp)

@@ -14,13 +14,15 @@ from __future__ import annotations
 import json
 import os
 import queue
+import sys
+import tempfile
 import threading
 import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from . import __version__, engines
+from . import __version__, engines, updater
 from . import tray as tray_mod
 from .notify import Notifier
 from .abusech import AbuseChClient
@@ -77,6 +79,9 @@ class AzulApp:
         self.root.after(120, self._poll_queue)
         if self.opt_background.get():
             self._start_tray_icon()
+        self._update_dialog = None
+        self._update_cancel = threading.Event()
+        root.after(2500, self._check_updates_async)
         root.protocol("WM_DELETE_WINDOW", self._on_close)
 
     # -- theme -------------------------------------------------------------------
@@ -320,10 +325,12 @@ class AzulApp:
         opt_row.pack(fill="x", pady=(2, 0))
         self.opt_rt = tk.BooleanVar(value=True)
         self.opt_deep = tk.BooleanVar(value=False)
-        ttk.Checkbutton(opt_row, text="real-time watching (monitor)", variable=self.opt_rt).pack(side="left")
-        ttk.Checkbutton(opt_row, text="deep online check unknown PEs (API key)", variable=self.opt_deep).pack(side="left", padx=12)
+        ttk.Checkbutton(opt_row, text="real-time watching", variable=self.opt_rt).pack(side="left")
+        ttk.Checkbutton(opt_row, text="deep online check (API key)", variable=self.opt_deep).pack(side="left", padx=12)
         self.opt_background = tk.BooleanVar(value=True)
-        ttk.Checkbutton(opt_row, text="keep running in tray when closed", variable=self.opt_background).pack(side="left", padx=12)
+        ttk.Checkbutton(opt_row, text="tray when closed", variable=self.opt_background).pack(side="left", padx=12)
+        self.opt_update = tk.BooleanVar(value=True)
+        ttk.Checkbutton(opt_row, text="check for updates", variable=self.opt_update).pack(side="left", padx=12)
 
         ttk.Label(tab_threats, text="Selected threat — impact & remediation").pack(anchor="w", pady=(6, 0))
         self.detail = tk.Text(tab_threats, height=6, wrap="word", state="disabled",
@@ -732,6 +739,33 @@ class AzulApp:
                         self._on_scan()
                 elif kind == "quit_app":
                     self._final_close()
+                elif kind == "update_available":
+                    self._show_update_dialog(payload)
+                elif kind == "update_progress":
+                    win = getattr(self, "_update_dialog", None)
+                    if win is not None:
+                        try:
+                            done, total = payload
+                            pb = win._pb
+                            pb.configure(maximum=total or 100, value=done)
+                            win._status_var.set(
+                                f"Downloading… {done / 1e6:.1f} MB"
+                                + (f" / {total / 1e6:.1f} MB" if total else ""))
+                        except Exception:
+                            pass
+                elif kind == "update_error":
+                    win = getattr(self, "_update_dialog", None)
+                    if win is not None:
+                        try:
+                            win._status_var.set(f"Update failed: {payload}")
+                            for b in getattr(win, "_buttons", []):
+                                b.config(state="normal")
+                        except Exception:
+                            pass
+                    self._log(f"[update] failed: {payload}")
+                elif kind == "update_ready":
+                    mode, main_path, cli_path = payload
+                    self._apply_update(mode, main_path, cli_path)
                 elif kind == "scan_done":
                     for t in payload.threats:
                         self._add_threat_row(t)
@@ -809,6 +843,166 @@ class AzulApp:
         if t.severity == "high" or not focused:
             self.notifier.notify(f"[{t.severity.upper()}] {t.malware or 'Threat'} detected",
                                  f"{t.title}\n{t.indicator}", t.severity)
+
+    # -- auto-update ------------------------------------------------------------
+    def _check_updates_async(self):
+        if not getattr(self, "opt_update", None) or not self.opt_update.get():
+            return
+        if os.environ.get("AZUL_NO_UPDATE_CHECK"):
+            return
+
+        def work():
+            try:
+                info, _latest, err = updater.check_for_update(__version__, self.data_dir)
+            except Exception:
+                return
+            if err:
+                self.q.put(("log", f"[update] check failed: {err}"))
+            elif info:
+                self.q.put(("update_available", info))
+
+        threading.Thread(target=work, daemon=True, name="azul-update-check").start()
+
+    def _show_update_dialog(self, info):
+        if getattr(self, "_update_dialog", None) is not None:
+            try:
+                self._update_dialog.lift()
+                return
+            except Exception:
+                self._update_dialog = None
+        win = tk.Toplevel(self.root)
+        self._update_dialog = win
+        win.configure(bg=(DARK_PALETTE if self.dark_var.get() else LIGHT_PALETTE)["panel"])
+        win.title("AZUL update available")
+        win.transient(self.root)
+        win.resizable(False, False)
+        installed = updater.is_installed()
+        primary_text = "Download & Install" if installed else "Download & Replace"
+        ttk.Label(win, text=f"AZUL {__version__} → {info.version} is available",
+                  font=("Segoe UI", 12, "bold")).pack(anchor="w", padx=14, pady=(12, 2))
+        ttk.Label(win, text=info.name or info.tag).pack(anchor="w", padx=14)
+        size_txt = ""
+        asset = info.assets.get("AZUL-Setup.exe") or info.assets.get("AZUL.exe")
+        if asset and asset.get("size"):
+            size_txt = f"Download size: {asset['size'] / 1e6:.1f} MB. "
+        ttk.Label(win, text=f"{size_txt}Your scans, history and settings are kept. "
+                            "AZUL restarts to finish updating.",
+                  style="Muted.TLabel", wraplength=420, justify="left").pack(anchor="w", padx=14, pady=(4, 8))
+        status_var = tk.StringVar(value="")
+        ttk.Label(win, textvariable=status_var, wraplength=420, justify="left").pack(anchor="w", padx=14)
+        pb = ttk.Progressbar(win, mode="determinate", length=420)
+        pb.pack(fill="x", padx=14, pady=(6, 2))
+        pb.pack_forget()
+        btns = ttk.Frame(win)
+        btns.pack(fill="x", padx=14, pady=(10, 12))
+        buttons = []
+
+        def close_dialog():
+            self._update_dialog = None
+            try:
+                win.destroy()
+            except Exception:
+                pass
+
+        def start(mode):
+            for b in buttons:
+                b.config(state="disabled")
+            pb.pack(fill="x", padx=14, pady=(6, 2))
+            status_var.set("Downloading…")
+            self._start_update_download(info, mode, status_var)
+
+        primary = ttk.Button(btns, text=primary_text, style="Accent.TButton",
+                             command=lambda: start("setup" if installed else "portable"))
+        primary.pack(side="left")
+        buttons.append(primary)
+        if installed:
+            alt = ttk.Button(btns, text="Portable EXE instead", command=lambda: start("portable"))
+            alt.pack(side="left", padx=6)
+            buttons.append(alt)
+
+        def skip():
+            updater.skip_version(self.data_dir, info.version)
+            close_dialog()
+
+        skip_btn = ttk.Button(btns, text="Skip this version", command=skip)
+        skip_btn.pack(side="left", padx=6)
+        buttons.append(skip_btn)
+        later_btn = ttk.Button(btns, text="Later", command=close_dialog)
+        later_btn.pack(side="right")
+        buttons.append(later_btn)
+        win._pb = pb
+        win._status_var = status_var
+        win._buttons = buttons
+        win.protocol("WM_DELETE_WINDOW", close_dialog)
+        win.lift()
+        try:
+            win.focus_force()
+        except Exception:
+            pass
+
+    def _start_update_download(self, info, mode, status_var=None):
+        self._update_cancel.clear()
+
+        def work():
+            try:
+                sums = updater.fetch_sums(info)
+                tmpdir = Path(tempfile.mkdtemp(prefix="azul-update-"))
+
+                def grab(name):
+                    asset = info.assets.get(name)
+                    if not asset:
+                        raise RuntimeError(f"release has no {name} asset")
+                    dest = tmpdir / name
+                    sha = updater.download_asset(
+                        asset["url"], dest, cancel=self._update_cancel,
+                        progress_cb=lambda d, t: self.q.put(("update_progress", (d, t))))
+                    expected = sums.get(name)
+                    if expected and sha.lower() != expected.lower():
+                        raise RuntimeError(f"checksum mismatch for {name} — download aborted")
+                    return dest
+
+                if mode == "setup":
+                    dest = grab("AZUL-Setup.exe")
+                    self.q.put(("update_ready", (mode, str(dest), None)))
+                else:
+                    main_dest = grab("AZUL.exe")
+                    cli_dest = None
+                    from . import runtime as _rt
+                    if _rt.is_frozen():
+                        cli_target = Path(sys.executable).with_name("AZUL-CLI.exe")
+                        if cli_target.exists():
+                            cli_dest = grab("AZUL-CLI.exe")
+                    self.q.put(("update_ready", (mode, str(main_dest),
+                                                 str(cli_dest) if cli_dest else None)))
+            except InterruptedError:
+                self.q.put(("update_error", "download cancelled"))
+            except Exception as e:
+                self.q.put(("update_error", str(e)))
+
+        threading.Thread(target=work, daemon=True, name="azul-update-download").start()
+
+    def _apply_update(self, mode, main_path, cli_path):
+        win = getattr(self, "_update_dialog", None)
+        self._update_dialog = None
+        if win is not None:
+            try:
+                win.destroy()
+            except Exception:
+                pass
+        if mode == "setup":
+            self._log("[update] closing AZUL to launch the installer (silent upgrade)…")
+            self._final_close()
+            ok = updater.launch_setup_installer(main_path)
+            self._log(f"[update] installer launched: {ok}")
+        else:
+            new_files = {Path(main_path): Path(sys.executable)}
+            if cli_path:
+                new_files[Path(cli_path)] = Path(sys.executable).with_name("AZUL-CLI.exe")
+            try:
+                updater.portable_replace(new_files, os.getpid(), Path(sys.executable))
+            except Exception as e:
+                self._log(f"[update] portable replace failed to stage: {e}")
+            self._final_close()
 
     def _on_close(self):
         # Window X / Alt-F4: with background mode on, hide to tray instead of

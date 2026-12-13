@@ -715,6 +715,110 @@ class TestGuiBackground(unittest.TestCase):
             tmp.cleanup()
 
 
+class TestUpdater(unittest.TestCase):
+    def test_parse_and_compare_versions(self):
+        from azul.updater import is_newer, parse_version
+        self.assertEqual(parse_version("v1.2.3"), (1, 2, 3))
+        self.assertEqual(parse_version("1.2"), (1, 2))
+        self.assertIsNone(parse_version("banana"))
+        self.assertIsNone(parse_version(""))
+        self.assertTrue(is_newer(parse_version("v1.10.0"), parse_version("1.9.9")))
+        self.assertFalse(is_newer(parse_version("v1.1.4"), parse_version("1.1.4")))
+        self.assertFalse(is_newer(parse_version("v1.0.0"), parse_version("1.1.4")))
+
+    def _release(self, tag):
+        return {"tag_name": tag, "name": tag, "html_url": "https://example.invalid/r",
+                "assets": [{"name": "AZUL.exe", "browser_download_url": "https://example.invalid/AZUL.exe", "size": 100},
+                           {"name": "AZUL-Setup.exe", "browser_download_url": "https://example.invalid/AZUL-Setup.exe", "size": 200},
+                           {"name": "SHA256SUMS.txt", "browser_download_url": "https://example.invalid/SHA256SUMS.txt", "size": 10}]}
+
+    def test_check_cache_and_skip(self):
+        from azul import updater
+        calls = {"n": 0}
+
+        def fake_fetch():
+            calls["n"] += 1
+            return self._release("v9.9.9")
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            info, latest, err = updater.check_for_update("1.0.0", Path(d), _fetch=fake_fetch)
+            self.assertIsNone(err)
+            self.assertEqual(info.version, "9.9.9")
+            self.assertEqual(latest, "9.9.9")
+            self.assertEqual(calls["n"], 1)
+            # cached within interval: no second fetch
+            info2, _l, _e = updater.check_for_update("1.0.0", Path(d), _fetch=fake_fetch)
+            self.assertEqual(calls["n"], 1)
+            self.assertEqual(info2.version, "9.9.9")
+            # skip this version -> suppressed even on fresh check
+            updater.skip_version(Path(d), "9.9.9")
+            info3, latest3, _ = updater.check_for_update("1.0.0", Path(d), force=True, _fetch=fake_fetch)
+            self.assertIsNone(info3)
+            self.assertEqual(latest3, "9.9.9")
+
+    def test_check_up_to_date_and_error(self):
+        from azul import updater
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            info, latest, err = updater.check_for_update(
+                "2.0.0", Path(d), _fetch=lambda: self._release("v1.0.0"))
+            self.assertIsNone(info)
+            self.assertEqual(latest, "1.0.0")
+            self.assertIsNone(err)
+
+            def boom():
+                raise OSError("network unreachable")
+            _i, _l, err2 = updater.check_for_update("1.0.0", Path(d), force=True, _fetch=boom)
+            self.assertIn("network unreachable", err2)
+
+    def test_parse_sums(self):
+        from azul.updater import parse_sums
+        txt = ("a" * 64 + "  AZUL.exe\n" + "b" * 64 + " *AZUL-Setup.exe\n"
+               "garbage line\n" + "c" * 63 + "  short.exe\n")
+        out = parse_sums(txt)
+        self.assertEqual(out["AZUL.exe"], "a" * 64)
+        self.assertEqual(out["AZUL-Setup.exe"], "b" * 64)
+        self.assertNotIn("short.exe", out)
+
+    def test_download_asset_progress_and_hash(self):
+        from unittest.mock import patch
+        from azul import updater
+
+        class FakeResp:
+            def __init__(self, data):
+                self._data = data
+                self._pos = 0
+                self.headers = self
+
+            def get_content_length(self):
+                return len(self._data)
+
+            def read(self, n=-1):
+                if self._pos >= len(self._data):
+                    return b""
+                chunk = self._data[self._pos:self._pos + (n if n > 0 else 3)]
+                self._pos += len(chunk)
+                return chunk
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        payload = b"x" * 1000
+        seen_progress = []
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            dest = Path(d) / "AZUL.exe"
+            with patch.object(updater.urllib.request, "urlopen",
+                              return_value=FakeResp(payload)):
+                sha = updater.download_asset(
+                    "https://example.invalid/AZUL.exe", dest,
+                    progress_cb=lambda done, total: seen_progress.append(done))
+            self.assertEqual(dest.read_bytes(), payload)
+            self.assertEqual(sha, hashlib.sha256(payload).hexdigest())
+            self.assertTrue(seen_progress)
+
+
 class TestGuiTheme(unittest.TestCase):
     def test_dark_by_default_and_toggle(self):
         try:
@@ -752,6 +856,7 @@ class TestGuiTheme(unittest.TestCase):
                 self.assertTrue(hasattr(app, "opt_persist"))
                 self.assertTrue(hasattr(app, "opt_rt"))
                 self.assertTrue(hasattr(app, "opt_deep"))
+                self.assertTrue(hasattr(app, "opt_update"))
                 app._refresh_history()
             finally:
                 app._on_close()
