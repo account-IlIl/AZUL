@@ -1,0 +1,44 @@
+; AZUL installer — build with Inno Setup 6:  ISCC.exe packaging\AZUL.iss
+; Expects the PyInstaller one-file build at ..\dist\AZUL.exe (repo root dist/).
+; Keep MyAppVersion in sync with pyproject.toml / azul/__init__.py.
+
+#define MyAppName "AZUL"
+#define MyAppVersion "1.1.0"
+#define MyAppPublisher "AZUL contributors"
+#define MyAppExeName "AZUL.exe"
+
+[Setup]
+AppId={{A7C3E29F-4D6B-4A1E-9F02-1B5D8C3A74E6}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppPublisher={#MyAppPublisher}
+AppPublisherURL=https://github.com/account-IlIl/AZUL
+DefaultDirName={autopf}\AZUL
+DisableProgramGroupPage=yes
+PrivilegesRequired=admin
+OutputDir=Output
+OutputBaseFilename=AZUL-Setup
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+SetupIconFile=azul.ico
+UninstallDisplayIcon={app}\{#MyAppExeName}
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+CloseApplications=yes
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"
+
+[Files]
+Source: "..\dist\AZUL.exe"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{group}\AZUL"; Filename: "{app}\{#MyAppExeName}"
+Name: "{autodesktop}\AZUL"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\{#MyAppExeName}"; Description: "Launch AZUL"; Flags: nowait postinstall skipifsilent

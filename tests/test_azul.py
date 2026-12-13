@@ -607,6 +607,24 @@ class TestDaemonAndTrayGuards(unittest.TestCase):
         self.assertEqual(_svc.main(["azul-service", "status"]), 1)
 
 
+class TestRuntimeDispatch(unittest.TestCase):
+    def test_wants_cli(self):
+        from azul.runtime import wants_cli
+        self.assertFalse(wants_cli([]))
+        self.assertFalse(wants_cli(["gui"]))
+        self.assertTrue(wants_cli(["scan", "C:\\x"]))
+        self.assertTrue(wants_cli(["--version"]))
+        self.assertTrue(wants_cli(["--help"]))
+        self.assertTrue(wants_cli(["monitor"]))
+        self.assertTrue(wants_cli(["--data-dir", "D:\\x", "feed"]))
+
+    def test_self_command_unfrozen(self):
+        from azul.runtime import self_command
+        cmd = self_command("gui")
+        self.assertEqual(cmd[0], sys.executable)
+        self.assertIn("-m", cmd)
+
+
 class TestGuiTheme(unittest.TestCase):
     def test_dark_by_default_and_toggle(self):
         try:

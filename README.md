@@ -56,6 +56,17 @@ azul scan C:\Users\you\Downloads
 azul scan                                   # quick scan: Downloads+Desktop+Documents
 ```
 
+### Installer / standalone exe (Windows, recommended)
+
+Download **`AZUL-Setup.exe`** (or the standalone `AZUL.exe`) from the
+[latest GitHub Release](https://github.com/account-IlIl/AZUL/releases) and
+run it — no Python needed. Double-clicking `AZUL.exe` opens the GUI;
+running it from a terminal with arguments (`AZUL.exe scan ...`,
+`AZUL.exe monitor ...`, `AZUL.exe daemon ...`) uses the CLI. The build is
+not code-signed, so SmartScreen may warn: *More info → Run anyway*.
+Your data/feeds live in `%USERPROFILE%\.azul` regardless of install method,
+and uninstalling leaves that folder intact.
+
 No install? Everything also works uninstalled:
 
 ```powershell

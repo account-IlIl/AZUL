@@ -85,12 +85,13 @@ class TrayApp:
 
     # -- menu actions ------------------------------------------------------
     def _open_gui(self, icon=None, item=None):
-        cmd = [sys.executable, "-m", "azul", "--data-dir", str(self.data_dir), "gui"]
+        from .runtime import clean_frozen_env, self_command
+        cmd = self_command("--data-dir", str(self.data_dir), "gui")
         try:
             if sys.platform.startswith("win"):
-                subprocess.Popen(cmd, creationflags=0x00000200)  # NEW_PROCESS_GROUP
+                subprocess.Popen(cmd, creationflags=0x00000200, env=clean_frozen_env())
             else:
-                subprocess.Popen(cmd, start_new_session=True)
+                subprocess.Popen(cmd, start_new_session=True, env=clean_frozen_env())
         except Exception as e:
             self._notify("AZUL GUI failed to start", str(e))
 

@@ -80,12 +80,14 @@ def start_daemon(paths, data_dir=None, extra_args=None) -> tuple[int, Path]:
     data = Path(data_dir) if data_dir else default_data_dir()
     data.mkdir(parents=True, exist_ok=True)
     log = logfile_path(data)
-    cmd = [sys.executable, "-m", "azul", "--data-dir", str(data), "monitor"]
+    from .runtime import self_command
+    cmd = self_command("--data-dir", str(data), "monitor")
     cmd.extend(str(p) for p in paths)
     cmd.extend(extra_args or [])
+    from .runtime import clean_frozen_env
     with open(log, "ab") as logfh:
         kwargs: dict = {"stdin": subprocess.DEVNULL, "stdout": logfh,
-                        "stderr": logfh, "close_fds": True}
+                        "stderr": logfh, "close_fds": True, "env": clean_frozen_env()}
         if sys.platform.startswith("win"):
             # Detached from the console so closing the terminal won't kill it;
             # std handles point at the log file.
