@@ -364,6 +364,8 @@ class AzulApp:
         self.kill_btn.pack(side="left", padx=6)
         self.qmgr_btn = ttk.Button(btn_row, text="Manage quarantine…", command=self._on_quarantine_manager)
         self.qmgr_btn.pack(side="left")
+        self.clear_threats_btn = ttk.Button(btn_row, text="Clear threats", command=self._clear_threats)
+        self.clear_threats_btn.pack(side="left", padx=6)
 
         opt_row = ttk.Frame(tab_threats)
         opt_row.pack(fill="x", pady=(2, 0))
@@ -392,7 +394,10 @@ class AzulApp:
         self.detail = tk.Text(tab_threats, height=6, wrap="word", state="disabled",
                               font=("Segoe UI", 9))
         self.detail.pack(fill="x")
-        ttk.Label(tab_threats, text="Activity log").pack(anchor="w", pady=(6, 0))
+        log_row = ttk.Frame(tab_threats)
+        log_row.pack(fill="x", pady=(6, 0))
+        ttk.Label(log_row, text="Activity log").pack(side="left")
+        ttk.Button(log_row, text="Clear log", command=self._clear_activity_log).pack(side="right")
         self.log = tk.Text(tab_threats, height=5, wrap="word", state="disabled", font=("Consolas", 9))
         self.log.pack(fill="both", expand=True, pady=(0, 6))
 
@@ -418,7 +423,10 @@ class AzulApp:
         det_sb = ttk.Scrollbar(tab_hist, orient="vertical", command=self.det_tree.yview)
         self.det_tree.configure(yscrollcommand=det_sb.set)
         self.det_tree.pack(fill="both", expand=True)
-        ttk.Button(tab_hist, text="Refresh history", command=self._refresh_history).pack(anchor="e", pady=(6, 0))
+        hist_btns = ttk.Frame(tab_hist)
+        hist_btns.pack(fill="x", pady=(6, 0))
+        ttk.Button(hist_btns, text="Refresh history", command=self._refresh_history).pack(side="left")
+        ttk.Button(hist_btns, text="Clear history…", command=self._clear_history).pack(side="right")
         self.notebook.bind("<<NotebookTabChanged>>", lambda _e: self._refresh_history())
 
         self._apply_theme()  # dark by default; also colours the tk widgets above
@@ -624,6 +632,44 @@ class AzulApp:
             paths.append(p)
         self._log("Reports written: " + ", ".join(str(p) for p in paths))
         messagebox.showinfo("AZUL", "Reports written:\n" + "\n".join(str(p) for p in paths))
+
+    def _clear_activity_log(self):
+        self.log.config(state="normal")
+        self.log.delete("1.0", "end")
+        self.log.config(state="disabled")
+        self._log("[log] activity log cleared")
+
+    def _clear_threats(self):
+        self.tree.delete(*self.tree.get_children())
+        self._threats = []
+        try:
+            self.detail.config(state="normal")
+            self.detail.delete("1.0", "end")
+            self.detail.config(state="disabled")
+        except Exception:
+            pass
+        for k in ("threats", "high", "medium", "low"):
+            self.card_vars[k].set("—")
+        self._log("[threats] threat list cleared (recorded history kept — "
+                  "use the History tab to clear it)")
+
+    def _clear_history(self):
+        try:
+            stats = self.store.detection_stats()
+        except Exception as e:
+            messagebox.showerror("AZUL", f"Could not read history: {e}")
+            return
+        if not stats["total_scans"] and not stats["total_detections"]:
+            messagebox.showinfo("AZUL", "History is already empty.")
+            return
+        if not messagebox.askyesno(
+                "AZUL", f"Permanently delete all recorded history?\n\n"
+                        f"{stats['total_scans']} scan(s) and {stats['total_detections']} detection(s) "
+                        f"will be removed.\nThis cannot be undone. Feed, quarantine and settings are unaffected."):
+            return
+        counts = self.store.clear_history()
+        self._refresh_history()
+        self._log(f"[history] cleared {counts['scans']} scan(s), {counts['detections']} detection(s)")
 
     def _refresh_history(self):
         if getattr(self, "scan_tree", None) is None:

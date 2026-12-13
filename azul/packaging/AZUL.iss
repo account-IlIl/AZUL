@@ -3,7 +3,7 @@
 ; Keep MyAppVersion in sync with pyproject.toml / azul/__init__.py.
 
 #define MyAppName "AZUL"
-#define MyAppVersion "1.3.4"
+#define MyAppVersion "1.3.5"
 #define MyAppPublisher "AZUL contributors"
 #define MyAppExeName "AZUL.exe"
 
@@ -12,11 +12,11 @@ AppId={{A7C3E29F-4D6B-4A1E-9F02-1B5D8C3A74E6}
 AppName={#MyAppName}
 AppVerName=AZUL
 AppVersion={#MyAppVersion}
-VersionInfoVersion=1.3.4
+VersionInfoVersion=1.3.5
 VersionInfoCompany=AZUL contributors
 VersionInfoDescription=AZUL malware scanner setup
 VersionInfoProductName=AZUL
-VersionInfoTextVersion=1.3.4
+VersionInfoTextVersion=1.3.5
 AppPublisher={#MyAppPublisher}
 AppPublisherURL=https://github.com/account-IlIl/AZUL
 DefaultDirName={autopf}\AZUL

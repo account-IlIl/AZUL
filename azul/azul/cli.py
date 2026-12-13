@@ -390,6 +390,20 @@ def cmd_monitor(args) -> int:
 
 def cmd_history(args) -> int:
     store = _store(args)
+    if getattr(args, "clear", False):
+        st = store.detection_stats()
+        if not args.yes:
+            try:
+                ans = input(f"Delete all history ({st['total_scans']} scans, "
+                            f"{st['total_detections']} detections)? [y/N] ").strip().lower()
+            except (EOFError, KeyboardInterrupt):
+                ans = ""
+            if ans not in ("y", "yes"):
+                print("Aborted — nothing deleted.")
+                return 0
+        counts = store.clear_history()
+        print(f"Cleared history: {counts['scans']} scan(s), {counts['detections']} detection(s) deleted.")
+        return 0
     if args.json:
         print(json.dumps({"stats": store.detection_stats(), "scans": store.list_scans(args.limit),
                           "detections": store.recent_detections(args.limit)}, indent=2))
@@ -687,6 +701,8 @@ def build_parser() -> argparse.ArgumentParser:
     common(sp)
     sp.add_argument("--limit", type=int, default=20)
     sp.add_argument("--json", action="store_true")
+    sp.add_argument("--clear", action="store_true", help="delete all recorded scan history + detections")
+    sp.add_argument("--yes", action="store_true", help="skip the clear confirmation prompt")
     sp.set_defaults(func=cmd_history)
 
     sp = sub.add_parser("deep-check", help="online exact + fuzzy (imphash/TLSH) check of file(s)")

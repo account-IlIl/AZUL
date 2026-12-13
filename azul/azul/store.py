@@ -404,6 +404,21 @@ class IOCStore:
                 (sha256.lower(), utcnow_iso(), json.dumps(threat_dicts)))
             self._conn.commit()
 
+    def clear_history(self) -> dict:
+        """Delete all recorded scans + detections. Returns counts removed."""
+        with self._lock:
+            scans = self._conn.execute("SELECT COUNT(*) c FROM scan_history").fetchone()["c"]
+            dets = self._conn.execute("SELECT COUNT(*) c FROM detections").fetchone()["c"]
+            self._conn.execute("DELETE FROM detections")
+            self._conn.execute("DELETE FROM scan_history")
+            try:
+                self._conn.execute(
+                    "DELETE FROM sqlite_sequence WHERE name IN ('scan_history','detections')")
+            except Exception:
+                pass
+            self._conn.commit()
+        return {"scans": scans, "detections": dets}
+
     # -- file hash cache ---------------------------------------------------
     def cache_get(self, path: str, size: int, mtime_ns: int):
         with self._lock:

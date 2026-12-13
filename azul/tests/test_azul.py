@@ -394,6 +394,12 @@ class TestHistoryStore(unittest.TestCase):
                            detected_at=utcnow_iso())
             self.assertTrue(store.record_alert(alert))
             self.assertFalse(store.record_alert(alert))  # dedup window
+            counts = store.clear_history()
+            self.assertEqual(counts["scans"], 1)
+            self.assertEqual(counts["detections"], 2)  # 1 from scan + 1 alert
+            self.assertEqual(store.detection_stats()["total_detections"], 0)
+            self.assertEqual(store.list_scans(), [])
+            self.assertEqual(store.recent_detections(), [])
             store.close()
 
 
@@ -970,6 +976,18 @@ class TestGuiTheme(unittest.TestCase):
                 self.assertTrue(hasattr(app, "opt_startmin"))
                 self.assertTrue(hasattr(app, "opt_autostart"))
                 app._refresh_history()
+                # clear actions: threats list + activity log
+                from azul.models import Threat as _Threat
+                app._add_threat_row(_Threat(kind="file_hash", severity="high", score=90,
+                                            title="x", indicator="y"))
+                self.assertEqual(len(app._threats), 1)
+                app._log("hello-clear-test")
+                app._clear_threats()
+                self.assertEqual(app._threats, [])
+                self.assertEqual(app.tree.get_children(), ())
+                self.assertEqual(app.card_vars["threats"].get(), "—")
+                app._clear_activity_log()
+                self.assertIn("cleared", app.log.get("1.0", "end"))
             finally:
                 app._final_close()
 
