@@ -26,7 +26,7 @@ jobs:
         working-directory: src
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[engines]"
+          pip install -e ".[engines,tray,fuzzy]"
       - name: Compile check
         working-directory: src
         run: python -m compileall -q azul tests azul.py

@@ -91,6 +91,12 @@ CREATE TABLE IF NOT EXISTS detections (
 );
 CREATE INDEX IF NOT EXISTS idx_detections_detected ON detections(detected_at);
 CREATE INDEX IF NOT EXISTS idx_detections_severity ON detections(severity);
+
+CREATE TABLE IF NOT EXISTS deep_results (
+    sha256 TEXT PRIMARY KEY,
+    checked_at TEXT NOT NULL,
+    threats TEXT DEFAULT '[]'
+);
 """
 
 
@@ -370,6 +376,33 @@ class IOCStore:
                    GROUP BY n ORDER BY c DESC LIMIT 5""").fetchall()]
         return {"total_detections": total, "total_scans": scans, "by_severity": by_sev,
                 "detections_last_30d": last30, "top_malware_detected": top}
+
+    # -- deep-check cache -----------------------------------------------------
+    def deep_get(self, sha256: str, max_age_days: int = 30) -> list | None:
+        """Cached deep-check threats (list of Threat dicts) or None if absent/stale."""
+        import datetime as _dt
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT checked_at, threats FROM deep_results WHERE sha256=?",
+                (sha256.lower(),)).fetchone()
+        if not row:
+            return None
+        try:
+            checked = _dt.datetime.fromisoformat(row["checked_at"].replace("Z", "+00:00"))
+            if (_dt.datetime.now(_dt.timezone.utc) - checked).days >= max_age_days:
+                return None
+            return json.loads(row["threats"] or "[]")
+        except (ValueError, TypeError):
+            return None
+
+    def deep_put(self, sha256: str, threat_dicts: list):
+        with self._lock:
+            self._conn.execute(
+                """INSERT INTO deep_results(sha256,checked_at,threats) VALUES(?,?,?)
+                   ON CONFLICT(sha256) DO UPDATE SET checked_at=excluded.checked_at,
+                       threats=excluded.threats""",
+                (sha256.lower(), utcnow_iso(), json.dumps(threat_dicts)))
+            self._conn.commit()
 
     # -- file hash cache ---------------------------------------------------
     def cache_get(self, path: str, size: int, mtime_ns: int):

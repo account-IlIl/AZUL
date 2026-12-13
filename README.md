@@ -71,7 +71,11 @@ python azul.py gui
 | `azul feed` | Refresh ThreatFox (7d) + MalwareBazaar (48h) + URLhaus recent + Hunting FP list into the local DB. `--stats` prints DB statistics; `--import-json file.json` imports ThreatFox-shaped JSON (air-gapped/demo). |
 | `azul check-file <path> [--online]` | Hash one file; match locally, optionally query MalwareBazaar/ThreatFox/URLhaus by hash (only the hash leaves the machine — never the file). |
 | `azul lookup <hash\|ip\|domain\|url> [--online]` | Look up one indicator locally / online. |
-| `azul monitor [paths…]` | Continuous monitoring: poll watched dirs (default 10s), recheck processes/network/persistence (60s), refresh feed hourly and re-match cached file hashes against new IoCs. Alerts persist to history. Ctrl+C stops and can write an alert report. |
+| `azul monitor [paths…]` | Continuous monitoring with **real-time file watching** (Windows `ReadDirectoryChangesW`, Linux inotify, debounced; polling fallback with `--no-realtime`), recheck processes/network/persistence periodically, refresh feed hourly and re-match cached file hashes against new IoCs. Alerts persist to history. Ctrl+C stops and can write an alert report. |
+| `azul deep-check <files…>` | Online reverification of file(s): exact hash on MalwareBazaar/ThreatFox/URLhaus, then fuzzy variants (shared **imphash** via stdlib PE parser, **TLSH** when the native lib is available). Validly-signed PEs skip fuzzy. Results cached 30 days (`--force` bypasses). Also available during scans via `azul scan --deep-online [--deep-max N]`. |
+| `azul tray [paths…]` | System-tray mode (optional `pip install 'azul-av[tray]'`): toggle monitoring, scan now with balloon notifications, open GUI, quit. |
+| `azul daemon start\|stop\|status [paths…]` | Detached background monitor (survives terminal close) with PID file + `~/.azul/monitor.log`. |
+| `azul service install\|start\|stop\|remove\|status` | True Windows service via SCM (optional `pip install 'azul-av[service]'`, elevated prompt; watch paths from `~/.azul/service_paths.json`). |
 | `azul quarantine <file>` | Move a file to `~/.azul/quarantine/` with a JSON sidecar (hash-verified before/after). `--restore` reverses it; `--list` shows quarantined files. |
 | `azul history [--json]` | Show recorded scans/detections from the local DB (CLI scans, GUI scans and monitor alerts are all recorded, de-duplicated). |
 | `azul gui` | Desktop interface (Tkinter): paths, options, live log, colour-coded threat table, detail pane, export, quarantine, monitor toggle. |
@@ -130,10 +134,14 @@ python -m unittest discover -s tests   # 13 offline tests, no key needed
 Stdlib-only core; `psutil` (process/connection enumeration) and `certifi`
 (CA bundle — stock Windows Python often lacks a usable CA path) are the
 only core dependencies, with fallbacks when absent. Install the optional
-YARA engine with `pip install -e ".[engines]"`, and ClamAV works from any
-`clamscan` on PATH (`azul scan --clamav`). Heuristic detections (unsigned
-executables, persistence leads, YARA/ClamAV) are clearly labelled as such —
-they are leads to verify, not IoC verdicts.
+YARA engine with `pip install -e ".[engines]"`, tray mode with
+`pip install -e ".[tray]"`, Windows service with `pip install -e ".[service]"`,
+and ClamAV works from any `clamscan` on PATH (`azul scan --clamav`).
+Heuristic detections (unsigned executables, persistence leads, YARA/ClamAV,
+fuzzy imphash/TLSH variants) are clearly labelled as such — they are leads
+to verify, not IoC verdicts. TLSH hashing needs the native `tlsh` library
+(`pip install -e ".[fuzzy]"`; its wheel is empty on some Windows setups, in
+which case exact-hash and imphash paths still work).
 
 ## Layout
 
@@ -150,6 +158,13 @@ azul/
   persistence.py autostart enumeration: Run keys, Startup, tasks, services (Win);
                  .desktop/systemd user units (Linux); LaunchAgents (macOS)
   engines.py   optional YARA (yara-python, rules in azul/rules/) + ClamAV bridge
+  watcher.py   real-time watching: ReadDirectoryChangesW (Win) / inotify (Linux)
+               with debounce + polling fallback (macOS/other)
+  peimports.py stdlib PE import parser → imphash (pefile-compatible incl.
+               ordinal resolution; prefers real pefile when installed)
+  fuzzy.py     TLSH compute/distance (optional native lib) + confidence policy
+  daemon.py    detached monitor process management (PID file, log)
+  tray.py      systray UI (optional pystray/Pillow); service.py Windows SCM service (optional pywin32)
   severity.py  score → low/medium/high + impact/remediation text
   report.py    JSON/text/HTML reports + trend-based security suggestions
   monitor.py   polling watcher (dirs, processes, network, persistence, feed cadence)

@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -423,6 +424,189 @@ class TestParallelAndResponses(unittest.TestCase):
             self.assertTrue(entries[0]["exists"])
 
 
+class TestWatcher(unittest.TestCase):
+    def test_diff_snapshots_pure(self):
+        from azul.watcher import diff_snapshots
+        old = {"a": (1, 1), "b": (2, 2), "c": (3, 3)}
+        new = {"a": (1, 1), "b": (9, 9), "d": (4, 4)}
+        changed, removed = diff_snapshots(old, new)
+        self.assertEqual(sorted(changed), ["b", "d"])
+        self.assertEqual(removed, ["c"])
+
+    def test_realtime_watcher_detects_write(self):
+        import threading as _th
+        if not sys.platform.startswith(("win", "linux")):
+            self.skipTest("realtime backend only on Windows/Linux")
+        from azul.watcher import make_watcher
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            seen: list = []
+            ev = _th.Event()
+
+            def cb(paths):
+                seen.extend(paths)
+                ev.set()
+
+            w = make_watcher([d], cb, debounce=0.5)
+            if not w.start():
+                self.skipTest("watcher backend unavailable on this host")
+            try:
+                time.sleep(0.3)
+                Path(d, "rt.bin").write_bytes(b"realtime payload")
+                self.assertTrue(ev.wait(timeout=15), f"no realtime event; got {seen}")
+                self.assertTrue(any("rt.bin" in p for p in seen), seen)
+            finally:
+                w.stop(timeout=3)
+
+
+class TestPeImphash(unittest.TestCase):
+    def test_non_pe_returns_none(self):
+        from azul.peimports import imphash_from_bytes
+        self.assertIsNone(imphash_from_bytes(b"hello world, not a PE"))
+        self.assertIsNone(imphash_from_bytes(b"MZ" + b"\x00" * 128))
+
+    def test_matches_pefile_when_available(self):
+        try:
+            import pefile
+        except Exception:
+            self.skipTest("pefile not installed (fuzzy extra)")
+        host = Path(r"C:\Windows\System32\hostname.exe")
+        if not host.exists():
+            self.skipTest("hostname.exe not present (Windows test fixture)")
+        from azul.peimports import compute_imphash, imphash_from_bytes
+        expected = pefile.PE(str(host)).get_imphash()
+        self.assertEqual(compute_imphash(host), expected)
+        self.assertEqual(imphash_from_bytes(host.read_bytes()), expected)
+
+
+class _FakeDeepClient:
+    def __init__(self, exact=None, imphash_hits=None):
+        self.exact = exact or []
+        self.imphash_hits = imphash_hits or []
+        self.imphash_calls = 0
+
+    def malwarebazaar_get_info(self, h):
+        return self.exact
+
+    def threatfox_search_hash(self, h):
+        return []
+
+    def urlhaus_payload(self, h):
+        return []
+
+    def malwarebazaar_get_imphash(self, imp, limit=10):
+        self.imphash_calls += 1
+        return self.imphash_hits
+
+    def malwarebazaar_get_tlsh(self, t, limit=10):
+        return []
+
+
+class TestDeepCheck(unittest.TestCase):
+    def _setup(self, d):
+        base = Path(d)
+        store = IOCStore(base / "deep.db")
+        f = base / "sample.bin"
+        f.write_bytes(b"deep-check-sample-bytes")
+        return store, Scanner(store), f
+
+    def test_exact_hit_and_cache(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            store, scanner, f = self._setup(d)
+            hashes = hash_file(f)
+            rec = IOCRecord(source="malwarebazaar", value=hashes["sha256"], ioc_type="sha256",
+                            malware="FakeFam", malware_printable="FakeFam",
+                            threat_type="malware_sample", confidence=85)
+            threats = scanner.deep_check_file(f, hashes, client=_FakeDeepClient(exact=[rec]))
+            self.assertEqual(len(threats), 1)
+            self.assertEqual(threats[0].kind, "deep_online")
+            self.assertEqual(threats[0].malware, "FakeFam")
+
+            class Exploding:
+                def __getattr__(self, name):
+                    raise AssertionError(f"cache miss: called {name}")
+            cached = scanner.deep_check_file(f, hashes, client=Exploding())
+            self.assertEqual(len(cached), 1)
+            store.close()
+
+    def test_no_hit_cached_empty(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            store, scanner, f = self._setup(d)
+            hashes = hash_file(f)
+            threats = scanner.deep_check_file(f, hashes, client=_FakeDeepClient())
+            self.assertEqual(threats, [])
+
+            class Exploding:
+                def __getattr__(self, name):
+                    raise AssertionError(f"cache miss: called {name}")
+            self.assertEqual(scanner.deep_check_file(f, hashes, client=Exploding()), [])
+            store.close()
+
+    def test_fuzzy_imphash_hit_and_signed_skip(self):
+        from unittest.mock import patch
+        host = Path(r"C:\Windows\System32\hostname.exe")
+        if not host.exists():
+            self.skipTest("hostname.exe fixture missing")
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            base = Path(d)
+            store = IOCStore(base / "deep.db")
+            scanner = Scanner(store)
+            local = base / "prog.exe"
+            local.write_bytes(host.read_bytes())
+            hashes = hash_file(local)
+            hit = [{"sha256_hash": "f" * 64, "signature": "SomeFam", "file_name": "x.exe"}]
+            fake = _FakeDeepClient(imphash_hits=hit)
+            with patch("azul.scanner.authenticode_statuses", return_value={}):
+                threats = scanner.deep_check_file(local, hashes, client=fake)
+            self.assertTrue(any(t.kind == "fuzzy_match" for t in threats), threats)
+            self.assertEqual(fake.imphash_calls, 1)
+            # validly signed: fuzzy must be skipped entirely
+            fake2 = _FakeDeepClient(imphash_hits=hit)
+            with patch("azul.scanner.authenticode_statuses",
+                       return_value={str(local): "Valid"}):
+                threats2 = scanner.deep_check_file(local, hashes, client=fake2, force=True)
+            self.assertEqual(threats2, [])
+            self.assertEqual(fake2.imphash_calls, 0)
+            store.close()
+
+
+class TestDaemonAndTrayGuards(unittest.TestCase):
+    def test_pidfile_roundtrip(self):
+        from azul import daemon as _d
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            self.assertIsNone(_d.read_pid(Path(d)))
+            _d.write_pid(4242, Path(d))
+            self.assertEqual(_d.read_pid(Path(d)), 4242)
+            self.assertTrue(_d.pid_alive(os.getpid()))
+            self.assertFalse(_d.pid_alive(0))
+            _d.clear_pid(Path(d))
+            self.assertIsNone(_d.read_pid(Path(d)))
+
+    def test_tray_icon_image_and_app(self):
+        try:
+            import pystray  # noqa: F401
+            from PIL import Image  # noqa: F401
+        except Exception:
+            self.skipTest("pystray/Pillow not installed (tray extra)")
+        from azul.tray import TrayApp, make_icon_image
+        img = make_icon_image(64)
+        self.assertEqual(img.size, (64, 64))
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            try:
+                app = TrayApp(data_dir=Path(d))
+            except Exception as e:
+                self.skipTest(f"tray app construction unavailable here: {e}")
+            try:
+                self.assertIsNotNone(app.icon)
+            finally:
+                app.store.close()
+
+    def test_service_guard_without_pywin32(self):
+        from azul import service as _svc
+        if _svc.SERVICE_AVAILABLE:
+            self.skipTest("pywin32 present — guard path not applicable")
+        self.assertEqual(_svc.main(["azul-service", "status"]), 1)
+
+
 class TestGuiTheme(unittest.TestCase):
     def test_dark_by_default_and_toggle(self):
         try:
@@ -458,6 +642,8 @@ class TestGuiTheme(unittest.TestCase):
                 self.assertTrue(hasattr(app, "kill_btn"))
                 self.assertTrue(hasattr(app, "qmgr_btn"))
                 self.assertTrue(hasattr(app, "opt_persist"))
+                self.assertTrue(hasattr(app, "opt_rt"))
+                self.assertTrue(hasattr(app, "opt_deep"))
                 app._refresh_history()
             finally:
                 app._on_close()

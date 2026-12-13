@@ -122,6 +122,7 @@ def _do_scan(args, paths) -> int:
     scanner.yara_dirs = [args.yara_rules] if args.yara_rules else None
     scanner.clamav_enabled = bool(args.clamav)
     scanner.clamav_path = args.clamav_path
+    scanner.deep_enabled = bool(args.deep_online)
     exts = None
     if args.extensions:
         exts = {e.strip() for e in args.extensions.split(",") if e.strip()}
@@ -144,6 +145,8 @@ def _do_scan(args, paths) -> int:
         heuristics_flag=scanner.heuristics,
         yara_flag=scanner.yara_enabled,
         clamav_flag=scanner.clamav_enabled,
+        deep_flag=scanner.deep_enabled,
+        deep_max=args.deep_max,
         workers=args.workers,
     )
     print()
@@ -323,6 +326,7 @@ def cmd_monitor(args) -> int:
         paths, store, scanner,
         poll_interval=args.interval, process_interval=args.process_interval,
         feed_interval=args.feed_interval, content_scan=args.content_scan,
+        realtime=not args.no_realtime,
         feed_refresh_cb=(None if args.offline else do_feed),
         on_alert=lambda t: print(
             f"\n!!! [{t.severity.upper()}] {t.title}\n    {t.indicator} malware={t.malware} "
@@ -347,6 +351,11 @@ def cmd_monitor(args) -> int:
             except (ValueError, OSError):
                 pass  # not main thread etc.; KeyboardInterrupt fallback below
     monitor.start()
+    for _ in range(20):  # watcher mode settles after the baseline poll
+        if monitor.watcher_mode != "pending":
+            break
+        time.sleep(0.1)
+    print(f"  watcher: {monitor.watcher_mode}")
     try:
         while not stop_event.wait(0.5):
             pass
@@ -414,6 +423,75 @@ def cmd_quarantine(args) -> int:
     return 0
 
 
+def cmd_deep_check(args) -> int:
+    store = _store(args)
+    client = _client(args)  # exits with guidance when no Auth-Key
+    scanner = Scanner(store)
+    scanner.online_client = client
+    total = 0
+    had_error = False
+    for pstr in args.paths:
+        path = Path(pstr)
+        if not path.is_file():
+            print(f"Not a file: {path}", file=sys.stderr)
+            had_error = True
+            continue
+        hashes = hash_file(path)
+        print(f"\n{path}\n  sha256 {hashes['sha256']}")
+        try:
+            threats = scanner.deep_check_file(path, hashes, client=client, force=args.force)
+        except Exception as e:
+            print(f"  ERROR: {e}", file=sys.stderr)
+            had_error = True
+            continue
+        if not threats:
+            print("  no exact online record; no fuzzy match above threshold "
+                  "(validly-signed files skip fuzzy by design).")
+        for t in threats:
+            print(f"  [{t.severity.upper()} score={t.score}] {t.kind}: {t.title}")
+            print(f"      malware={t.malware or '?'} confidence={t.confidence}% source={t.source}")
+            for n in t.notes:
+                print(f"      note: {n}")
+        total += len(threats)
+    print(f"\nDeep-check complete: {total} finding(s) across {len(args.paths)} file(s).")
+    return 1 if had_error else 0
+
+
+def cmd_tray(args) -> int:
+    from .tray import main as tray_main
+    return tray_main(data_dir=_data_dir(args), api_key=getattr(args, "api_key", None),
+                     paths=args.paths or None)
+
+
+def cmd_daemon(args) -> int:
+    from . import daemon as _daemon
+    data_dir = _data_dir(args)
+    if args.action == "status":
+        running, pid = _daemon.daemon_status(data_dir)
+        print(f"monitor daemon: {'RUNNING' if running else 'not running'}"
+              + (f" (pid {pid})" if pid else "")
+              + f"  pidfile={_daemon.pidfile_path(data_dir)}  log={_daemon.logfile_path(data_dir)}")
+        return 0
+    if args.action == "stop":
+        ok, msg = _daemon.stop_daemon(data_dir)
+        print(msg)
+        return 0 if ok else 1
+    paths = args.paths or _default_roots()
+    try:
+        pid, log = _daemon.start_daemon(paths, data_dir)
+    except RuntimeError as e:
+        print(str(e))
+        return 1
+    print(f"monitor daemon started (pid {pid}) watching: {', '.join(map(str, paths))}")
+    print(f"  log: {log}\n  stop with: azul daemon stop")
+    return 0
+
+
+def cmd_service(args) -> int:
+    from . import service as _service
+    return _service.main(["azul-service", args.action])
+
+
 def cmd_gui(args) -> int:
     from .ui import main as gui_main
     return gui_main(data_dir=_data_dir(args), api_key=getattr(args, "api_key", None))
@@ -455,6 +533,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--clamav", action="store_true", help="also run clamscan if installed (secondary engine)")
     sp.add_argument("--clamav-path", default=None, help="explicit clamscan binary path")
     sp.add_argument("--workers", type=int, default=4, help="parallel hashing workers (1 = sequential)")
+    sp.add_argument("--deep-online", action="store_true",
+                    help="deep-check unknown PEs online (exact hash + imphash/TLSH fuzzy; needs Auth-Key, results cached 30d)")
+    sp.add_argument("--deep-max", type=int, default=100, help="max unknown PEs to deep-check per scan")
     sp.add_argument("--json", action="store_true", help="print the JSON report to stdout (files still written per --format)")
     sp.set_defaults(func=cmd_scan)
 
@@ -492,6 +573,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--process-interval", type=float, default=60)
     sp.add_argument("--feed-interval", type=float, default=3600)
     sp.add_argument("--content-scan", action="store_true")
+    sp.add_argument("--no-realtime", action="store_true",
+                    help="use snapshot polling instead of OS real-time watching (Win: ReadDirectoryChangesW, Linux: inotify)")
     sp.add_argument("--no-persistence", action="store_true", help="skip periodic persistence checks")
     sp.add_argument("--no-heuristics", action="store_true")
     sp.add_argument("--no-yara", action="store_true")
@@ -512,6 +595,28 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--limit", type=int, default=20)
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=cmd_history)
+
+    sp = sub.add_parser("deep-check", help="online exact + fuzzy (imphash/TLSH) check of file(s)")
+    common(sp)
+    sp.add_argument("paths", nargs="+")
+    sp.add_argument("--force", action="store_true", help="ignore the 30-day deep-check cache")
+    sp.set_defaults(func=cmd_deep_check)
+
+    sp = sub.add_parser("tray", help="run in the system tray (optional: pip install 'azul-av[tray]')")
+    common(sp)
+    sp.add_argument("paths", nargs="*", help="paths to monitor (default: Downloads/Desktop/Documents)")
+    sp.set_defaults(func=cmd_tray)
+
+    sp = sub.add_parser("daemon", help="background monitor daemon: start|stop|status")
+    common(sp)
+    sp.add_argument("action", choices=["start", "stop", "status"])
+    sp.add_argument("paths", nargs="*")
+    sp.set_defaults(func=cmd_daemon)
+
+    sp = sub.add_parser("service", help="Windows service mode (optional: pip install 'azul-av[service]', elevated prompt)")
+    common(sp)
+    sp.add_argument("action", choices=["install", "start", "stop", "remove", "status"])
+    sp.set_defaults(func=cmd_service)
 
     sp = sub.add_parser("gui", help="launch the AZUL desktop interface")
     common(sp)

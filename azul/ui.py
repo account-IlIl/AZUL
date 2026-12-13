@@ -289,6 +289,13 @@ class AzulApp:
         self.qmgr_btn = ttk.Button(btn_row, text="Manage quarantine…", command=self._on_quarantine_manager)
         self.qmgr_btn.pack(side="left")
 
+        opt_row = ttk.Frame(tab_threats)
+        opt_row.pack(fill="x", pady=(2, 0))
+        self.opt_rt = tk.BooleanVar(value=True)
+        self.opt_deep = tk.BooleanVar(value=False)
+        ttk.Checkbutton(opt_row, text="real-time watching (monitor)", variable=self.opt_rt).pack(side="left")
+        ttk.Checkbutton(opt_row, text="deep online check unknown PEs (API key)", variable=self.opt_deep).pack(side="left", padx=12)
+
         ttk.Label(tab_threats, text="Selected threat — impact & remediation").pack(anchor="w", pady=(6, 0))
         self.detail = tk.Text(tab_threats, height=6, wrap="word", state="disabled",
                               font=("Segoe UI", 9))
@@ -416,6 +423,7 @@ class AzulApp:
         heur = self.opt_heur.get()
         yara_on = self.opt_yara.get() and engines.YARA_AVAILABLE
         clam_on = self.opt_clamav.get() and engines.clamav_binary() is not None
+        deep_on = self.opt_deep.get()
 
         def work():
             try:
@@ -428,7 +436,7 @@ class AzulApp:
                 result = self.scanner.scan_paths(
                     paths, scan_processes_flag=scan_proc, scan_network_flag=scan_net,
                     content_scan=content, persistence_flag=persist, heuristics_flag=heur,
-                    yara_flag=yara_on, clamav_flag=clam_on, workers=4)
+                    yara_flag=yara_on, clamav_flag=clam_on, deep_flag=deep_on, workers=4)
                 self.q.put(("scan_done", result))
             except Exception as e:
                 self.q.put(("error", f"Scan failed: {e}"))
@@ -461,6 +469,7 @@ class AzulApp:
             paths, self.store, self.scanner,
             poll_interval=10, process_interval=60, feed_interval=3600,
             content_scan=self.opt_content.get(),
+            realtime=self.opt_rt.get(),
             feed_refresh_cb=feed_cb if self.opt_feed.get() else None,
             on_alert=lambda t: self.q.put(("threat", t)),
             on_log=lambda m: self.q.put(("log", m)),

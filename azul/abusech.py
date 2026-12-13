@@ -187,6 +187,22 @@ class AbuseChClient:
             out.extend(self._mb_records(r))
         return out
 
+    def malwarebazaar_get_imphash(self, imphash: str, limit: int = 20) -> list:
+        """Raw sample dicts sharing this imphash (fuzzy-variant evidence)."""
+        resp = self._post_form(MALWAREBAZAAR_URL, {"query": "get_imphash",
+                                                   "imphash": imphash.lower(),
+                                                   "limit": str(max(1, min(1000, int(limit))))})
+        resp = self._check(resp, "MalwareBazaar get_imphash", allow_no_results=True)
+        return [r for r in resp.get("data", []) if isinstance(r, dict)]
+
+    def malwarebazaar_get_tlsh(self, tlsh_hash: str, limit: int = 20) -> list:
+        """Raw sample dicts associated with this TLSH (server-side similarity)."""
+        resp = self._post_form(MALWAREBAZAAR_URL, {"query": "get_tlsh",
+                                                   "tlsh": tlsh_hash.upper(),
+                                                   "limit": str(max(1, min(1000, int(limit))))})
+        resp = self._check(resp, "MalwareBazaar get_tlsh", allow_no_results=True)
+        return [r for r in resp.get("data", []) if isinstance(r, dict)]
+
     def malwarebazaar_get_info(self, file_hash: str) -> list:
         resp = self._post_form(MALWAREBAZAAR_URL, {"query": "get_info", "hash": file_hash.lower()})
         resp = self._check(resp, "MalwareBazaar get_info", allow_no_results=True)

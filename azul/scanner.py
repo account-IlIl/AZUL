@@ -113,6 +113,8 @@ class Scanner:
         self.yara_dirs = None
         self.clamav_enabled = False
         self.clamav_path = None
+        self.deep_enabled = False
+        self.online_client = None  # injected by CLI/GUI/tests for deep-check
         self._yara_loaded = False
         self._yara_rules_cache = None
         self._yara_errors: list = []
@@ -139,6 +141,8 @@ class Scanner:
             title = f"Network connection to malicious indicator ({fam})"
         elif kind == "persistence_hash":
             title = f"Persistence entry runs known malware ({fam})"
+        elif kind == "deep_online":
+            title = f"Online deep-check: known malware ({fam})"
         else:
             title = f"Indicator found in file content ({fam})"
         return Threat(
@@ -274,6 +278,138 @@ class Scanner:
                 out.append(th)
         return out
 
+    # -- online deep-check (exact + fuzzy) ----------------------------------------
+    def _deep_client(self):
+        if self.online_client is not None:
+            return self.online_client
+        from .abusech import AbuseChClient, AbuseChError
+        from .config import resolve_api_key
+        key = resolve_api_key()
+        if not key:
+            raise AbuseChError("deep online check needs an Auth-Key (ABUSECH_API_KEY env, .env, or --api-key)")
+        self.online_client = AbuseChClient(key)
+        return self.online_client
+
+    def deep_check_file(self, path, hashes=None, *, client=None, force: bool = False) -> list:
+        """Online reverification for ONE file: exact hash (MalwareBazaar/
+        ThreatFox/URLhaus), then — if unknown — fuzzy variants by imphash
+        (stdlib PE parser) and TLSH (when the native lib is available).
+        Results are cached 30 days by SHA-256. Raises on total API failure
+        so callers can surface configuration/rate-limit problems once."""
+        from . import fuzzy as _fuzzy
+        from .peimports import compute_imphash
+        path = Path(path)
+        if hashes is None:
+            hashes = hash_file(path, cancel=self.cancel)
+        sha = (hashes.get("sha256") or "").lower()
+        if not force and sha:
+            cached = self.store.deep_get(sha)
+            if cached is not None:
+                fields = Threat.__dataclass_fields__
+                return [Threat(**{k: v for k, v in d.items() if k in fields}) for d in cached]
+        client = client or self._deep_client()
+        errors: list[str] = []
+        threats: list[Threat] = []
+        seen_sources: set[str] = set()
+        for label, fn in (
+            ("MalwareBazaar get_info", lambda: client.malwarebazaar_get_info(sha)),
+            ("ThreatFox search_hash", lambda: client.threatfox_search_hash(sha)),
+            ("URLhaus payload", lambda: client.urlhaus_payload(sha)),
+        ):
+            try:
+                recs = fn()
+            except Exception as e:
+                errors.append(f"{label}: {e}")
+                continue
+            if not recs:
+                continue
+            chosen = [r for r in recs if r.ioc_type == "sha256"][:1] or recs[:1]
+            for r in chosen:
+                if r.source in seen_sources:
+                    continue
+                seen_sources.add(r.source)
+                th = self._threat_from_ioc(kind="deep_online", ioc=r,
+                                            indicator=str(path), path=path,
+                                            hashes=dict(hashes))
+                th.notes = list(th.notes) + [f"Online deep-check via {label} (exact hash match)."]
+                threats.append(th)
+
+        if not threats:
+            # Fuzzy variants — skipped for validly signed PEs (shared imphash
+            # with malware is too weak to flag a Microsoft-signed binary).
+            is_pe = path.suffix.lower() in PE_EXTENSIONS
+            status = None
+            if is_pe:
+                try:
+                    status = authenticode_statuses([str(path)]).get(str(path))
+                except Exception:
+                    status = None
+            if status == "Valid":
+                self._log(f"[deep] {path}: validly signed — skipping fuzzy lookups")
+            if status != "Valid":
+                imp = compute_imphash(path) if is_pe else None
+                if imp:
+                    try:
+                        hits = 0
+                        for raw in client.malwarebazaar_get_imphash(imp, limit=10):
+                            rsha = (raw.get("sha256_hash") or "").lower()
+                            if not rsha or rsha == sha:
+                                continue
+                            fam = str(raw.get("signature") or "unknown sample")
+                            threats.append(self._heuristic_threat(
+                                kind="fuzzy_match",
+                                title=f"Imphash shared with known sample ({fam})",
+                                indicator=f"imphash {imp} == {rsha[:16]}… ({fam})",
+                                threat_type="fuzzy_imphash", malware=fam, confidence=40,
+                                path=str(path), hashes=dict(hashes),
+                                notes=["Weak fuzzy evidence: identical import profile to a known "
+                                       "sample. Many unrelated programs share imphashes — "
+                                       "corroborate before acting."]))
+                            hits += 1
+                            if hits >= 3:
+                                break
+                    except Exception as e:
+                        errors.append(f"MalwareBazaar get_imphash: {e}")
+                tlsh_hash = _fuzzy.compute_tlsh(path)
+                if tlsh_hash:
+                    try:
+                        hits = 0
+                        for raw in client.malwarebazaar_get_tlsh(tlsh_hash, limit=10):
+                            rsha = (raw.get("sha256_hash") or "").lower()
+                            if not rsha or rsha == sha:
+                                continue
+                            dist = _fuzzy.tlsh_distance(tlsh_hash, raw.get("tlsh"))
+                            conf = _fuzzy.tlsh_confidence(dist)
+                            if conf is None:
+                                continue
+                            fam = str(raw.get("signature") or "unknown sample")
+                            note = (f"TLSH distance {dist} to known sample {rsha[:16]}…"
+                                    if dist is not None else
+                                    "MalwareBazaar associates this TLSH with the sample "
+                                    "(server-side similarity; local tlsh lib unavailable for distance).")
+                            threats.append(self._heuristic_threat(
+                                kind="fuzzy_match",
+                                title=f"TLSH-similar to known sample ({fam})",
+                                indicator=f"tlsh {tlsh_hash[:16]}… ~ {rsha[:16]}…",
+                                threat_type="fuzzy_tlsh", malware=fam, confidence=conf,
+                                path=str(path), hashes=dict(hashes), notes=[note]))
+                            hits += 1
+                            if hits >= 3:
+                                break
+                    except Exception as e:
+                        errors.append(f"MalwareBazaar get_tlsh: {e}")
+
+        for e in errors:
+            self._log(f"[deep] {path}: {e}")
+        if errors and not threats:
+            raise RuntimeError("; ".join(errors))
+        if not errors and sha:
+            try:
+                self.store.deep_put(sha, [t.to_dict() for t in threats])
+            except Exception:
+                pass
+        return threats
+
     def scan_persistence(self, entries=None) -> tuple:
         """Check autostart/persistence entries. Returns (threats, entries_scanned).
 
@@ -344,11 +480,13 @@ class Scanner:
                    extensions: set | None = None, progress_cb=None, use_cache: bool = True,
                    persistence_flag: bool | None = None, heuristics_flag: bool | None = None,
                    yara_flag: bool | None = None, clamav_flag: bool | None = None,
+                   deep_flag: bool | None = None, deep_max: int = 100,
                    workers: int = 1) -> ScanResult:
         persistence_on = self.check_persistence if persistence_flag is None else persistence_flag
         heuristics_on = self.heuristics if heuristics_flag is None else heuristics_flag
         yara_on = self.yara_enabled if yara_flag is None else yara_flag
         clamav_on = self.clamav_enabled if clamav_flag is None else clamav_flag
+        deep_on = self.deep_enabled if deep_flag is None else deep_flag
         result = ScanResult(started_at=utcnow_iso(), roots=[str(r) for r in roots])
         t0 = time.time()
         extensions_norm = {e.lower().lstrip(".") for e in extensions} if extensions else None
@@ -362,16 +500,17 @@ class Scanner:
 
         files = list(iter_files(roots, max_size=max_file_size, extensions=ext_set, cancel=self.cancel))
         unsigned_candidates: list = []
+        deep_candidates: list = []
         home_str = str(Path.home())
 
         def process_one(fp):
-            """-> (fp, threats, from_cache, error, size, yara_attempted, content_done)"""
+            """-> (fp, threats, from_cache, error, size, yara_attempted, content_done, hashes)"""
             try:
                 _hashes, threats, from_cache = self.check_file(fp, use_cache=use_cache)
             except InterruptedError:
-                return (fp, [], False, "cancelled", 0, False, False)
+                return (fp, [], False, "cancelled", 0, False, False, None)
             except OSError as e:
-                return (fp, [], False, f"OSError:{e}", 0, False, False)
+                return (fp, [], False, f"OSError:{e}", 0, False, False, None)
             threats = list(threats)
             yara_attempted = False
             if yara_rules is not None:
@@ -385,10 +524,10 @@ class Scanner:
                 size = fp.stat().st_size
             except OSError:
                 size = 0
-            return (fp, threats, from_cache, None, size, yara_attempted, content_done)
+            return (fp, threats, from_cache, None, size, yara_attempted, content_done, _hashes)
 
         def absorb(outcome):
-            fp, threats, from_cache, error, size, yara_attempted, content_done = outcome
+            fp, threats, from_cache, error, size, yara_attempted, content_done, hashes = outcome
             if error == "cancelled":
                 result.errors.append("scan cancelled by user")
                 return False
@@ -411,6 +550,9 @@ class Scanner:
                     and is_user_writable_path(str(fp), home_str)
                     and not any(t.kind == "file_hash" for t in threats)):
                 unsigned_candidates.append(fp)
+            if (deep_on and hashes and fp.suffix.lower() in PE_EXTENSIONS
+                    and not any(t.kind == "file_hash" for t in threats)):
+                deep_candidates.append((fp, hashes))
             if progress_cb:
                 progress_cb(fp, result)
             return True
@@ -448,6 +590,27 @@ class Scanner:
                 result.threats.extend(self._unsigned_threats_for(capped))
             except Exception as e:
                 result.errors.append(f"unsigned-executable heuristic: {e}")
+
+        if deep_on and deep_candidates and not self.cancel.is_set():
+            try:
+                client = self._deep_client()
+            except Exception as e:
+                result.errors.append(f"deep online check unavailable: {e}")
+                client = None
+            if client is not None:
+                capped = deep_candidates[: max(0, int(deep_max))]
+                if len(deep_candidates) > len(capped):
+                    self._log(f"[deep] capping online checks at {len(capped)} of "
+                              f"{len(deep_candidates)} unknown PE files (--deep-max)")
+                for fp, hashes in capped:
+                    if self.cancel.is_set():
+                        result.errors.append("scan cancelled by user")
+                        break
+                    try:
+                        result.threats.extend(self.deep_check_file(fp, hashes, client=client))
+                    except Exception as e:
+                        if len(result.errors) < 200:
+                            result.errors.append(f"deep-check {fp}: {e}")
 
         if persistence_on and not self.cancel.is_set():
             try:

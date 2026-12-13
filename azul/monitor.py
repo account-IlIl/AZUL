@@ -1,9 +1,12 @@
 """Continuous monitoring.
 
-Polling-based (no third-party watcher dependency, works everywhere):
-  * watched directories — a (size, mtime_ns) snapshot diff finds new/changed
-    files, which are hashed and matched immediately;
-  * process + network checks on a slower cadence;
+File watching is real-time where the OS supports it (Windows
+ReadDirectoryChangesW, Linux inotify — see watcher.py) with debouncing so
+half-written files aren't scanned, and falls back to snapshot polling
+anywhere else:
+  * watched directories — new/changed files are hashed and matched as
+    soon as their writes settle;
+  * process + network checks on a slower cadence, persistence slower still;
   * abuse.ch feed refresh on the slowest cadence, after which previously
     seen files are re-matched against *new* hash IoCs via the hash cache
     (no re-reading files from disk).
@@ -19,6 +22,7 @@ from pathlib import Path
 from .models import Threat
 from .scanner import Scanner, iter_files
 from .store import IOCStore
+from .watcher import PollingWatcher, make_watcher
 
 
 class Monitor:
@@ -35,6 +39,7 @@ class Monitor:
         feed_refresh_cb=None,  # callable() -> None, run when feed is due
         on_alert=None,
         on_log=None,
+        realtime: bool = True,  # OS-native watcher where available, else polling
     ):
         self.watch_paths = [str(p) for p in watch_paths]
         self.store = store
@@ -55,6 +60,9 @@ class Monitor:
         self._last_persistence_check = 0.0
         self._last_feed_check = 0.0
         self.alerts: list[Threat] = []
+        self.realtime = realtime
+        self._watcher = None
+        self.watcher_mode = "pending" if realtime else "polling"
 
     # -- helpers ------------------------------------------------------------
     def _log(self, msg: str):
@@ -85,24 +93,49 @@ class Monitor:
             snap[str(fp)] = (st.st_size, st.st_mtime_ns)
         return snap
 
-    def poll_once(self) -> list:
-        """One watching cycle: hash new/changed files, return new threats."""
-        new_snap = self._take_snapshot()
+    _TEXT_EXTS = {".txt", ".ps1", ".bat", ".vbs", ".js", ".html", ".php", ".py", ".sh", ".url"}
+
+    def _scan_changed_files(self, paths) -> list:
+        """Hash + match a set of changed file paths (no emit/record)."""
         threats = []
-        for path, sig in new_snap.items():
-            if self._snapshot.get(path) == sig:
-                continue
+        for path in paths:
+            pp = Path(path)
             try:
-                _h, file_threats, _cached = self.scanner.check_file(Path(path))
+                _h, file_threats, _cached = self.scanner.check_file(pp)
             except (OSError, InterruptedError):
                 continue
             threats.extend(file_threats)
-            if self.content_scan and Path(path).suffix.lower() in {".txt", ".ps1", ".bat", ".vbs", ".js", ".html", ".php", ".py", ".sh", ".url"}:
-                threats.extend(self.scanner._scan_content(Path(path)))
+            if self.content_scan and pp.suffix.lower() in self._TEXT_EXTS:
+                threats.extend(self.scanner._scan_content(pp))
             if getattr(self.scanner, "yara_enabled", False):
-                threats.extend(self.scanner.yara_threats_for(Path(path)))
+                threats.extend(self.scanner.yara_threats_for(pp))
+        return threats
+
+    def poll_once(self) -> list:
+        """One polling cycle: hash new/changed files, return new threats."""
+        new_snap = self._take_snapshot()
+        changed = [p for p, sig in new_snap.items() if self._snapshot.get(p) != sig]
         self._snapshot = new_snap
-        return self._emit(threats)
+        return self._emit(self._scan_changed_files(changed))
+
+    def _on_watcher_changed(self, paths):
+        """Real-time watcher callback (fired from the watcher thread)."""
+        files: list = []
+        need_poll = False
+        for p in paths:
+            pp = Path(p)
+            if pp.is_dir():
+                need_poll = True  # overflow / new-dir catch-up: full snapshot diff
+            elif pp.is_file():
+                files.append(pp)
+        threats = []
+        if need_poll:
+            try:
+                threats.extend(self.poll_once())  # emits internally
+            except Exception as e:
+                self._log(f"[monitor] watcher rescan error: {e}")
+        if files:
+            threats.extend(self._emit(self._scan_changed_files(files)))
 
     def recheck_cached_against_feed(self) -> list:
         """After a feed refresh, re-match cached file hashes (no disk re-read)."""
@@ -149,10 +182,37 @@ class Monitor:
         self._thread.start()
         self._log("[monitor] started")
 
+    def _setup_watcher(self):
+        """Start the filesystem watcher (realtime -> polling fallback chain)."""
+        try:
+            if self.realtime:
+                w = make_watcher(self.watch_paths, self._on_watcher_changed,
+                                 self.on_log, debounce=1.5)
+                if w.start():
+                    self._watcher = w
+                    self.watcher_mode = w.mode
+                    return
+            w = PollingWatcher(self.watch_paths, self._on_watcher_changed,
+                               self.on_log, debounce=0.0,
+                               poll_interval=max(2.0, min(self.poll_interval, 10.0)))
+            if w.start():
+                self._watcher = w
+                self.watcher_mode = w.mode
+        except Exception as e:
+            self._log(f"[monitor] watcher unavailable ({e}); falling back to monitor polling")
+            self._watcher = None
+            self.watcher_mode = "monitor-polling"
+
     def stop(self, timeout: float = 5.0):
         self._stop.set()
         if self._thread:
             self._thread.join(timeout=timeout)
+        if self._watcher is not None:
+            try:
+                self._watcher.stop(timeout=2.0)
+            except Exception:
+                pass
+            self._watcher = None
         self._log("[monitor] stopped")
 
     @property
@@ -162,6 +222,8 @@ class Monitor:
     def _run(self):
         # baseline: first poll hashes everything under watch paths
         self._emit(self.poll_once() if not self._stop.is_set() else [])
+        if not self._stop.is_set():
+            self._setup_watcher()
         self._last_process_check = time.time()
         self._last_persistence_check = time.time()
         self._last_feed_check = time.time()
@@ -188,8 +250,10 @@ class Monitor:
                     self._log("[monitor] feed refreshed; cached files re-matched")
                 except Exception as e:
                     self._log(f"[monitor] feed refresh error: {e}")
-            try:
-                self.poll_once()
-            except Exception as e:
-                self._log(f"[monitor] poll error: {e}")
+            if self._watcher is None:
+                # no watcher backend: drive directory polling from here
+                try:
+                    self.poll_once()
+                except Exception as e:
+                    self._log(f"[monitor] poll error: {e}")
             self._stop.wait(self.poll_interval)

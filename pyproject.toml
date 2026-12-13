@@ -21,6 +21,20 @@ dependencies = [
 engines = [
     "yara-python>=4.5",
 ]
+tray = [
+    "pystray>=0.19",
+    "Pillow",
+]
+fuzzy = [
+    # Native TLSH binding; may fail to build on some Windows setups (the
+    # deep-check then uses exact-hash + imphash paths only). pefile is pure
+    # python and gives exact imphash ordinal resolution when present.
+    "tlsh",
+    "pefile",
+]
+service = [
+    "pywin32>=306; sys_platform == 'win32'",
+]
 
 [project.scripts]
 azul = "azul.cli:main"

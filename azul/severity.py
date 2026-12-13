@@ -18,6 +18,8 @@ BASE = {
     "unsigned_executable": 10,
     "yara_match": 35,
     "clamav_match": 35,
+    "deep_online": 40,
+    "fuzzy_match": 25,
 }
 
 # (substring match against threat_type / malware / tags, bonus)
