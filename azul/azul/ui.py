@@ -19,6 +19,7 @@ import tempfile
 import threading
 import time
 import tkinter as tk
+import webbrowser
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
@@ -54,6 +55,8 @@ LIGHT_PALETTE = {
             "low": ("#e2efda", "#17202b")},
 }
 SEV_COLORS = {k: v[0] for k, v in LIGHT_PALETTE["sev"].items()}  # backwards-compatible alias
+
+DISCORD_URL = "https://ox0n.cloud/"
 
 
 class AzulApp:
@@ -137,6 +140,8 @@ class AzulApp:
             lightcolor=p["border"], darkcolor=p["border"], padding=(8, 3))
         cfg("Accent.TButton", background=p["accent"], foreground="#ffffff",
             bordercolor=p["accent"], lightcolor=p["accent"], darkcolor=p["accent"], padding=(8, 5))
+        cfg("Footer.TButton", background=p["accent"], foreground="#ffffff",
+            bordercolor=p["accent"], lightcolor=p["accent"], darkcolor=p["accent"], padding=(8, 2))
         cfg("TEntry", fieldbackground=p["field"], foreground=p["fg"], insertcolor=p["fg"],
             bordercolor=p["border"], lightcolor=p["border"], darkcolor=p["border"])
         cfg("TCheckbutton", background=p["panel"], foreground=p["fg"])
@@ -155,6 +160,10 @@ class AzulApp:
                                              ("disabled", p["raised"])],
                       foreground=[("disabled", p["muted"])])
             style.map("Accent.TButton", background=[("active", p["accent_soft"]),
+                                                    ("pressed", p["accent_soft"]),
+                                                    ("disabled", p["field"])],
+                      foreground=[("disabled", p["muted"]), ("active", "#ffffff")])
+            style.map("Footer.TButton", background=[("active", p["accent_soft"]),
                                                     ("pressed", p["accent_soft"]),
                                                     ("disabled", p["field"])],
                       foreground=[("disabled", p["muted"]), ("active", "#ffffff")])
@@ -221,13 +230,13 @@ class AzulApp:
     def _build(self):
         root = self.root
         self.dark_var = tk.BooleanVar(value=True)  # dark mode by default
-        header = ttk.Frame(root, padding=(12, 5))
+        header = ttk.Frame(root, padding=(12, 3))
         header.pack(fill="x")
         self.logo_label = None
         self._logo_photo = None
         try:
             from PIL import ImageTk
-            self._logo_photo = ImageTk.PhotoImage(tray_mod.make_icon_image(40))
+            self._logo_photo = ImageTk.PhotoImage(tray_mod.make_icon_image(36))
             self.logo_label = tk.Label(header, image=self._logo_photo, borderwidth=0)
             self.logo_label.pack(side="left", padx=(0, 8))
             try:
@@ -243,6 +252,16 @@ class AzulApp:
         self.status_var = tk.StringVar(value="")
         ttk.Label(header, textvariable=self.status_var, font=("Segoe UI", 9),
                   style="Accent.TLabel").pack(side="right")
+
+        # Always-visible footer watermark / community button. Packed BEFORE
+        # the expanding body so it always gets its bottom parcel.
+        footer = ttk.Frame(root, padding=(10, 3))
+        footer.pack(side="bottom", fill="x")
+        ttk.Label(footer, text="AZUL by ox0n", style="Muted.TLabel").pack(side="left")
+        self.discord_btn = ttk.Button(
+            footer, text="ox0n.cloud — Join our Discord ↗", style="Footer.TButton",
+            command=lambda: webbrowser.open(DISCORD_URL))
+        self.discord_btn.pack(side="right")
 
         body = ttk.PanedWindow(root, orient="horizontal")
         body.pack(fill="both", expand=True, padx=8, pady=4)
@@ -268,7 +287,7 @@ class AzulApp:
         ttk.Label(left, text="Get a free key: https://auth.abuse.ch/", style="Muted.TLabel").pack(anchor="w", pady=(0, 4))
 
         ttk.Label(left, text="Paths to scan").pack(anchor="w")
-        self.paths_list = tk.Listbox(left, height=2, selectmode="extended")
+        self.paths_list = tk.Listbox(left, height=1, selectmode="extended")
         self.paths_list.pack(fill="x", pady=(2, 4))
         for p in self._default_paths():
             self.paths_list.insert("end", str(p))
@@ -278,7 +297,7 @@ class AzulApp:
         ttk.Button(prow, text="Remove", command=self._remove_path).pack(side="left", padx=4)
         ttk.Button(prow, text="Clear", command=lambda: self.paths_list.delete(0, "end")).pack(side="left")
 
-        checks = ttk.LabelFrame(left, text="Checks", padding=(6, 2))
+        checks = ttk.LabelFrame(left, text="Checks", padding=(6, 1))
         checks.pack(fill="x", pady=(5, 0))
         self.opt_feed = tk.BooleanVar(value=True)
         self.opt_proc = tk.BooleanVar(value=True)
@@ -288,7 +307,7 @@ class AzulApp:
                            (self.opt_proc, "Scan running processes"),
                            (self.opt_net, "Check network connections"),
                            (self.opt_content, "Scan text-file content for IoCs")):
-            ttk.Checkbutton(checks, text=label, variable=var).pack(anchor="w", pady=(1, 0))
+            ttk.Checkbutton(checks, text=label, variable=var).pack(anchor="w", pady=(0, 0))
 
         self.opt_persist = tk.BooleanVar(value=True)
         self.opt_heur = tk.BooleanVar(value=True)
@@ -298,17 +317,17 @@ class AzulApp:
         ttk.Checkbutton(checks, text="Flag unsigned executables (heuristic)", variable=self.opt_heur).pack(anchor="w", pady=(1, 0))
         yara_label = "YARA rules (heuristic)" + ("" if engines.YARA_AVAILABLE else " — install: pip install 'azul-av[engines]'")
         yara_cb = ttk.Checkbutton(checks, text=yara_label, variable=self.opt_yara)
-        yara_cb.pack(anchor="w", pady=(1, 0))
+        yara_cb.pack(anchor="w", pady=(0, 0))
         if not engines.YARA_AVAILABLE:
             yara_cb.state(["disabled"])
         clam_label = "ClamAV second engine" + ("" if engines.clamav_binary() else " — clamscan not found")
         clam_cb = ttk.Checkbutton(checks, text=clam_label, variable=self.opt_clamav)
-        clam_cb.pack(anchor="w", pady=(1, 0))
+        clam_cb.pack(anchor="w", pady=(0, 0))
         if not engines.clamav_binary():
             clam_cb.state(["disabled"])
 
         self.scan_btn = ttk.Button(left, text="▶  Scan now", command=self._on_scan, style="Accent.TButton")
-        self.scan_btn.pack(fill="x", pady=(6, 3))
+        self.scan_btn.pack(fill="x", pady=(4, 2))
         self.cancel_btn = ttk.Button(left, text="■  Cancel", command=self._on_cancel, state="disabled")
         self.cancel_btn.pack(fill="x")
         self.feed_btn = ttk.Button(left, text="Update threat feed", command=self._on_feed)
@@ -1026,6 +1045,8 @@ class AzulApp:
                                  lambda i, it: self.q.put(("toggle_monitor", None)),
                                  checked=lambda item: bool(self.monitor and self.monitor.running)),
                 pystray.MenuItem("Scan now", lambda i, it: self.q.put(("tray_scan", None))),
+                pystray.MenuItem("Join our Discord ↗",
+                                 lambda i, it: webbrowser.open(DISCORD_URL)),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem("Quit AZUL", lambda i, it: self.q.put(("quit_app", None))),
             )

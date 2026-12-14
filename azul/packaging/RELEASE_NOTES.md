@@ -1,7 +1,7 @@
 <!-- Release notes source of truth (used by .github/workflows/release.yml).
      Update the version heading + version-history line for each release. -->
 
-# AZUL v1.3.8
+# AZUL v1.3.9
 
 AZUL is a Windows malware scanner powered by live [abuse.ch](https://hunting.abuse.ch/api/) threat intelligence (ThreatFox, MalwareBazaar, URLhaus, plus the Hunting false-positive list). This is the current cumulative build and the only published release; older builds are archived as pre-releases.
 
@@ -24,6 +24,7 @@ AZUL is a Windows malware scanner powered by live [abuse.ch](https://hunting.abu
 - **Close-to-tray background mode** — closing the window keeps monitoring running; tray menu: Open / Toggle monitoring / Scan now / Quit
 - **Start with Windows** — optional logon autostart, optionally minimized straight to the tray; single-instance enforcement (relaunching brings the existing window forward)
 - **Desktop notifications** — high severity always; medium/low when the GUI is unfocused or hidden
+- **Community link** — an always-visible footer button ("ox0n.cloud — Join our Discord") in the GUI and tray menus, linking to https://ox0n.cloud/
 - **Real-time watching** — Windows `ReadDirectoryChangesW` / Linux inotify with debouncing, polling fallback elsewhere
 - **Auto-update** — launch-time check against GitHub Releases (ETag-revalidated), checksum-verified download, silent in-place upgrade or portable self-replace; opt out per-check or entirely
 
@@ -76,6 +77,7 @@ Notes:
 
 ## Version history (condensed)
 
+- **v1.3.9** — always-visible Discord footer button (ox0n.cloud)
 - **v1.3.8** — column layout defaults from reported widths + persisted column positions
 - **v1.3.7** — reports export to `~/.azul/reports` by default; export failures surfaced
 - **v1.3.6** — UI text cleanup (capitalization, spelling, sentence consistency)

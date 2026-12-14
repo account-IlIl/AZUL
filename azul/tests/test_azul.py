@@ -1018,6 +1018,11 @@ class TestGuiTheme(unittest.TestCase):
                 self.assertEqual(app.card_vars["threats"].get(), "—")
                 app._clear_activity_log()
                 self.assertIn("cleared", app.log.get("1.0", "end"))
+                # footer Discord button opens the community link
+                self.assertTrue(hasattr(app, "discord_btn"))
+                with patch("azul.ui.webbrowser.open") as _open:
+                    app.discord_btn.invoke()
+                    _open.assert_called_once_with("https://ox0n.cloud/")
             finally:
                 app._final_close()
 

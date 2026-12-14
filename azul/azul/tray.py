@@ -121,6 +121,8 @@ class TrayApp:
                 pystray.MenuItem("Toggle monitoring", self._toggle_monitor,
                                  checked=lambda item: bool(self.monitor and self.monitor.running)),
                 pystray.MenuItem("Scan now", self._scan_now),
+                pystray.MenuItem("Join our Discord ↗",
+                                 lambda i, it: __import__("webbrowser").open("https://ox0n.cloud/")),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem("Quit", self._quit),
             ))
