@@ -1,5 +1,6 @@
+
 <p align="center">
-  <img src="azul/icon.png" alt="AZUL logo — metallic blue A shield" width="256">
+  <img width="540" height="540" alt="icon" src="https://github.com/user-attachments/assets/ae65305b-d6b9-44f1-8c5d-d6b09e4c1ec2">
 </p>
 
 # AZUL — abuse.ch threat-intelligence malware scanner
