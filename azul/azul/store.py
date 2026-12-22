@@ -102,6 +102,20 @@ CREATE TABLE IF NOT EXISTS deep_results (
 """
 
 
+def _path_in_roots(path: str, roots) -> bool:
+    """True if path equals a root or lives under a root directory.
+    Case-insensitive on Windows-style paths."""
+    import os as _os
+    norm = _os.path.normpath(str(path))
+    nlow = norm.lower()
+    for r in roots or []:
+        rn = _os.path.normpath(str(r))
+        if nlow == rn.lower() or norm.startswith(rn.rstrip(_os.sep) + _os.sep) \
+                or nlow.startswith(rn.lower().rstrip("\\/") + "\\"):
+            return True
+    return False
+
+
 def _row_to_ioc(row) -> IOCRecord:
     return IOCRecord(
         source=row["source"],
@@ -386,6 +400,87 @@ class IOCStore:
             rows = self._conn.execute(
                 "SELECT * FROM detections ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
         return [dict(r) for r in rows]
+
+    def scan_detections(self, scan_id: int) -> list:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM detections WHERE scan_id=? ORDER BY id", (int(scan_id),)).fetchall()
+        return [dict(r) for r in rows]
+
+    def scan_changes(self, current_scan_id: int | None = None) -> dict:
+        """New / recurring / resolved / unchecked findings vs the previous
+        equivalent scan (same roots). An item is only 'resolved' when the
+        current scan completed (status complete) AND the item's path lies
+        inside the current roots — anything else is 'unchecked', never
+        silently treated as gone."""
+        empty = {"current_scan_id": None, "previous_scan_id": None, "equivalent": False,
+                 "new": [], "recurring": [], "resolved": [], "unchecked": []}
+        scans = self.list_scans(200)
+        if not scans:
+            return empty
+        if current_scan_id is not None:
+            current = next((s for s in scans if s["id"] == int(current_scan_id)), None)
+            if current is None:
+                return empty
+        else:
+            current = scans[0]
+
+        def _roots(scan):
+            try:
+                return {str(r) for r in json.loads(scan.get("roots") or "[]")}
+            except (ValueError, TypeError):
+                return set()
+
+        cur_roots = _roots(current)
+        previous = None
+        for s in scans:
+            if s["id"] >= current["id"]:
+                continue
+            if _roots(s) == cur_roots:
+                previous = s
+                break
+
+        def _key(row):
+            return (row.get("kind") or "", row.get("path") or row.get("indicator") or "",
+                    row.get("remote") or "", row.get("malware") or "")
+
+        def _pub(row, change):
+            return {"change": change, "kind": row.get("kind"), "severity": row.get("severity"),
+                    "score": row.get("score"), "malware": row.get("malware"),
+                    "indicator": row.get("indicator"), "path": row.get("path"),
+                    "remote": row.get("remote"), "source": row.get("source"),
+                    "detected_at": row.get("detected_at")}
+
+        cur_map: dict = {}
+        for r in self.scan_detections(current["id"]):
+            cur_map.setdefault(_key(r), r)
+        result = {**empty, "current_scan_id": current["id"],
+                  "previous_scan_id": previous["id"] if previous else None,
+                  "equivalent": previous is not None}
+        if previous is None:
+            result["new"] = [_pub(r, "new") for r in cur_map.values()]
+            return result
+
+        prev_map: dict = {}
+        for r in self.scan_detections(previous["id"]):
+            prev_map.setdefault(_key(r), r)
+        result["new"] = [_pub(cur_map[k], "new") for k in cur_map if k not in prev_map]
+        result["recurring"] = [_pub(cur_map[k], "recurring") for k in cur_map if k in prev_map]
+
+        file_kinds = {"file_hash", "process_hash", "persistence_hash", "deep_online",
+                      "fuzzy_match", "yara_match", "clamav_match", "content_indicator",
+                      "unsigned_executable"}
+        complete = (current.get("status") or "complete") == "complete"
+        for k, row in prev_map.items():
+            if k in cur_map:
+                continue
+            target = row.get("path") or row.get("indicator") or ""
+            in_scope = bool(target) and _path_in_roots(target, cur_roots)
+            if complete and row.get("kind") in file_kinds and in_scope:
+                result["resolved"].append(_pub(row, "resolved"))
+            else:
+                result["unchecked"].append(_pub(row, "unchecked"))
+        return result
 
     def detection_stats(self) -> dict:
         with self._lock:

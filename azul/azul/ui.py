@@ -27,14 +27,15 @@ from . import __version__, engines, updater
 from . import autostart as _autostart
 from . import tray as tray_mod
 from .notify import Notifier
-from .severity import severity_label
+from .severity import severity_label, why_flagged
 from .single_instance import AlreadyRunningError, SingleInstance
 from .abusech import AbuseChClient
 from .config import db_path, forget_api_key, mask_key, resolve_api_key, save_api_key
 from .feed import refresh_feed
 from .models import Threat, utcnow_iso
 from .monitor import Monitor
-from .report import build_report, render_html, render_text, write_json_report
+from .report import (build_report, redact_report, render_html, render_text,
+                     write_json_report)
 from .scanner import (Scanner, hash_file, list_quarantine_entries, quarantine_file,
                       reconcile_quarantine, restore_quarantined, terminate_process)
 from .store import IOCStore
@@ -212,7 +213,7 @@ class AzulApp:
                 self.paths_list.configure(activestyle="none")
             except tk.TclError:
                 pass
-        for tree_attr in ("tree", "det_tree"):
+        for tree_attr in ("tree", "det_tree", "monitor_tree", "changes_tree"):
             tree = getattr(self, tree_attr, None)
             if tree is not None:
                 for sev, (bgc, fgc) in p["sev"].items():
@@ -283,22 +284,8 @@ class AzulApp:
         right = ttk.Frame(body)
         body.add(right, weight=3)
 
-        ttk.Label(left, text="abuse.ch Auth-Key").pack(anchor="w")
-        key_row = ttk.Frame(left)
-        key_row.pack(fill="x", pady=(2, 6))
-        self.key_var = tk.StringVar(value=resolve_api_key(None, self.data_dir))
-        self.key_entry = ttk.Entry(key_row, textvariable=self.key_var, show="*")
-        self.key_entry.pack(side="left", fill="x", expand=True)
-        self.show_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(key_row, text="Show", variable=self.show_var,
-                        command=lambda: self.key_entry.config(show="" if self.show_var.get() else "*")).pack(side="left")
-        ttk.Button(key_row, text="Forget", command=self._on_forget_key).pack(side="left", padx=(4, 0))
-        self.remember_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(left, text="Remember key on this machine", variable=self.remember_var).pack(anchor="w")
-        ttk.Checkbutton(left, text="Dark mode", variable=self.dark_var,
-                        command=self._apply_theme).pack(anchor="w", pady=(2, 0))
-        ttk.Label(left, text="Get a free key: https://auth.abuse.ch/", style="Muted.TLabel").pack(anchor="w", pady=(0, 4))
-
+        # Credential controls live in the Settings tab (built below with the
+        # notebook); this panel is scan setup only.
         ttk.Label(left, text="Paths to scan").pack(anchor="w")
         self.paths_list = tk.Listbox(left, height=1, selectmode="extended")
         self.paths_list.pack(fill="x", pady=(2, 4))
@@ -350,6 +337,10 @@ class AzulApp:
         self.monitor_btn.pack(fill="x", pady=(3, 0))
         self.export_btn = ttk.Button(left, text="Export report (HTML/JSON/TXT)", command=self._on_export)
         self.export_btn.pack(fill="x", pady=(3, 0))
+        self.support_btn = ttk.Button(left, text="Redacted support report…", command=self._on_export_support)
+        self.support_btn.pack(fill="x", pady=(3, 0))
+        self.local_only_btn = ttk.Button(left, text="Local-only preset", command=self._on_local_only_preset)
+        self.local_only_btn.pack(fill="x", pady=(3, 0))
         # Quarantine / Kill / Manage buttons live in the Threats tab (see below)
         # to keep this panel within the default window height.
 
@@ -371,13 +362,24 @@ class AzulApp:
 
         self.notebook = ttk.Notebook(right)
         self.notebook.pack(fill="both", expand=True, pady=(8, 0))
-        tab_threats = ttk.Frame(self.notebook, padding=4)
-        self.notebook.add(tab_threats, text="Threats")
+        tab_scan = ttk.Frame(self.notebook, padding=4)
+        self.tab_scan = tab_scan
+        self.notebook.add(tab_scan, text="Scan")
+        tab_mon = ttk.Frame(self.notebook, padding=4)
+        self.tab_monitor = tab_mon
+        self.notebook.add(tab_mon, text="Monitor")
+        tab_quar = ttk.Frame(self.notebook, padding=4)
+        self.tab_quarantine = tab_quar
+        self.notebook.add(tab_quar, text="Quarantine")
         tab_hist = ttk.Frame(self.notebook, padding=4)
+        self.tab_history = tab_hist
         self.notebook.add(tab_hist, text="History")
+        tab_set = ttk.Frame(self.notebook, padding=4)
+        self.tab_settings = tab_set
+        self.notebook.add(tab_set, text="Settings")
 
         cols = ("severity", "malware", "type", "indicator", "confidence")
-        self.tree = ttk.Treeview(tab_threats, columns=cols, show="tree headings", height=8)
+        self.tree = ttk.Treeview(tab_scan, columns=cols, show="tree headings", height=8)
         self.tree.column("#0", width=30, minwidth=22, stretch=False)
         self.tree.heading("#0", text="")
         for col, w in (("severity", 95), ("malware", 250), ("type", 140), ("indicator", 212), ("confidence", 85)):
@@ -386,55 +388,117 @@ class AzulApp:
         self._apply_saved_widths("threats", self.tree, ("#0",) + cols)
         self.tree.bind("<ButtonRelease-1>", lambda _e: self._save_column_widths())
         # severity row colours are set by _apply_theme() (dark/light aware)
-        sb = ttk.Scrollbar(tab_threats, orient="vertical", command=self.tree.yview)
+        sb = ttk.Scrollbar(tab_scan, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(fill="both", expand=True, pady=(8, 0))
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
 
-        btn_row = ttk.Frame(tab_threats)
+        btn_row = ttk.Frame(tab_scan)
         btn_row.pack(fill="x", pady=(4, 0))
         self.quar_btn = ttk.Button(btn_row, text="Quarantine selected file…", command=self._on_quarantine)
         self.quar_btn.pack(side="left")
         self.kill_btn = ttk.Button(btn_row, text="Kill selected process…", command=self._on_kill)
         self.kill_btn.pack(side="left", padx=6)
-        self.qmgr_btn = ttk.Button(btn_row, text="Manage quarantine…", command=self._on_quarantine_manager)
+        self.qmgr_btn = ttk.Button(btn_row, text="Open Quarantine tab…", command=self._on_quarantine_manager)
         self.qmgr_btn.pack(side="left")
         self.clear_threats_btn = ttk.Button(btn_row, text="Clear threats", command=self._clear_threats)
         self.clear_threats_btn.pack(side="left", padx=6)
 
-        opt_row = ttk.Frame(tab_threats)
+        opt_row = ttk.Frame(tab_scan)
         opt_row.pack(fill="x", pady=(2, 0))
-        self.opt_rt = tk.BooleanVar(value=True)
         self.opt_deep = tk.BooleanVar(value=False)
-        ttk.Checkbutton(opt_row, text="Real-time watching", variable=self.opt_rt).pack(side="left")
-        ttk.Checkbutton(opt_row, text="Deep online check (API key)", variable=self.opt_deep).pack(side="left", padx=12)
-        self.opt_background = tk.BooleanVar(value=True)
-        ttk.Checkbutton(opt_row, text="Tray when closed", variable=self.opt_background).pack(side="left", padx=12)
-        self.opt_update = tk.BooleanVar(value=True)
-        ttk.Checkbutton(opt_row, text="Check for updates", variable=self.opt_update).pack(side="left", padx=12)
+        ttk.Checkbutton(opt_row, text="Deep online check (API key) — sends SHA-256/imphash/TLSH of unknown PEs",
+                        variable=self.opt_deep).pack(side="left")
 
-        opt_row2 = ttk.Frame(tab_threats)
-        opt_row2.pack(fill="x", pady=(2, 0))
-        self.opt_startmin = tk.BooleanVar(value=bool(self._prefs.get("start_minimized", False)))
-        self.opt_autostart = tk.BooleanVar(value=_autostart.is_enabled())
-        ttk.Checkbutton(opt_row2, text="Start minimized to tray",
-                        variable=self.opt_startmin, command=self._on_startmin_toggle).pack(side="left")
-        auto_cb = ttk.Checkbutton(opt_row2, text="Start with Windows",
-                                  variable=self.opt_autostart, command=self._on_autostart_toggle)
-        auto_cb.pack(side="left", padx=12)
-        if sys.platform != "win32":
-            auto_cb.state(["disabled"])
-
-        ttk.Label(tab_threats, text="Selected threat — impact & remediation").pack(anchor="w", pady=(6, 0))
-        self.detail = tk.Text(tab_threats, height=6, wrap="word", state="disabled",
+        ttk.Label(tab_scan, text="Selected threat — impact & remediation").pack(anchor="w", pady=(6, 0))
+        self.detail = tk.Text(tab_scan, height=6, wrap="word", state="disabled",
                               font=("Segoe UI", 9))
         self.detail.pack(fill="x")
-        log_row = ttk.Frame(tab_threats)
+        log_row = ttk.Frame(tab_scan)
         log_row.pack(fill="x", pady=(6, 0))
         ttk.Label(log_row, text="Activity log").pack(side="left")
         ttk.Button(log_row, text="Clear log", command=self._clear_activity_log).pack(side="right")
-        self.log = tk.Text(tab_threats, height=5, wrap="word", state="disabled", font=("Consolas", 9))
+        self.log = tk.Text(tab_scan, height=5, wrap="word", state="disabled", font=("Consolas", 9))
         self.log.pack(fill="both", expand=True, pady=(0, 6))
+
+        # --- Monitor tab: continuous monitoring status + alerts ---
+        self.monitor_status_var = tk.StringVar(value="Monitoring is stopped.")
+        ttk.Label(tab_mon, textvariable=self.monitor_status_var).pack(anchor="w")
+        mon_row = ttk.Frame(tab_mon)
+        mon_row.pack(fill="x", pady=(4, 2))
+        self.monitor_btn_tab = ttk.Button(mon_row, text="Start continuous monitoring",
+                                          command=self._on_monitor_toggle)
+        self.monitor_btn_tab.pack(side="left")
+        self.opt_rt = tk.BooleanVar(value=True)
+        ttk.Checkbutton(mon_row, text="Real-time watching", variable=self.opt_rt).pack(side="left", padx=12)
+        ttk.Button(mon_row, text="Export monitor alerts…", command=self._on_export_monitor).pack(side="left")
+        self.monitor_paths_var = tk.StringVar(value="")
+        ttk.Label(tab_mon, textvariable=self.monitor_paths_var, style="Muted.TLabel").pack(anchor="w", pady=(2, 4))
+        ttk.Label(tab_mon, text="Monitor alerts").pack(anchor="w")
+        mon_cols = ("severity", "malware", "type", "indicator", "confidence")
+        self.monitor_tree = ttk.Treeview(tab_mon, columns=mon_cols, show="tree headings", height=8)
+        self.monitor_tree.column("#0", width=30, minwidth=22, stretch=False)
+        self.monitor_tree.heading("#0", text="")
+        for col, w in (("severity", 95), ("malware", 250), ("type", 140), ("indicator", 212), ("confidence", 85)):
+            self.monitor_tree.heading(col, text=col.capitalize())
+            self.monitor_tree.column(col, width=w, stretch=(col == "indicator"))
+        mon_sb = ttk.Scrollbar(tab_mon, orient="vertical", command=self.monitor_tree.yview)
+        self.monitor_tree.configure(yscrollcommand=mon_sb.set)
+        self.monitor_tree.pack(fill="both", expand=True, pady=(2, 4))
+        ttk.Label(tab_mon, text="Alerts also appear in the Scan tab threat list. "
+                                "Monitor exports are separate from scan reports.",
+                  style="Muted.TLabel").pack(anchor="w")
+
+        # --- Quarantine tab: quarantined files + recovery state ---
+        self.quar_dir_label_var = tk.StringVar(value=f"Quarantine folder: {self.data_dir / 'quarantine'}")
+        ttk.Label(tab_quar, textvariable=self.quar_dir_label_var, style="Muted.TLabel").pack(anchor="w")
+        quar_cols = ("original", "sha256", "when", "exists")
+        self.quar_tree = ttk.Treeview(tab_quar, columns=quar_cols, show="headings", height=12)
+        for col, w in (("original", 380), ("sha256", 180), ("when", 150), ("exists", 70)):
+            self.quar_tree.heading(col, text=col.capitalize())
+            self.quar_tree.column(col, width=w)
+        self.quar_tree.heading("sha256", text="SHA-256")
+        self.quar_tree.pack(fill="both", expand=True, padx=2, pady=4)
+        quar_btns = ttk.Frame(tab_quar)
+        quar_btns.pack(fill="x", pady=(0, 4))
+        ttk.Button(quar_btns, text="Restore selected", command=self._on_quar_restore).pack(side="left")
+        ttk.Button(quar_btns, text="Purge selected…", command=self._on_quar_purge).pack(side="left", padx=6)
+        ttk.Button(quar_btns, text="Refresh", command=self._refresh_quarantine_tab).pack(side="left")
+        ttk.Label(tab_quar, text="RECOVERY means the file is in quarantine but has no metadata record — "
+                                 "restore it manually from the folder above.",
+                  style="Muted.TLabel").pack(anchor="w")
+
+        # --- Settings tab: credentials + app behaviour ---
+        ttk.Label(tab_set, text="abuse.ch Auth-Key").pack(anchor="w")
+        key_row = ttk.Frame(tab_set)
+        key_row.pack(fill="x", pady=(2, 6))
+        self.key_var = tk.StringVar(value=resolve_api_key(None, self.data_dir))
+        self.key_entry = ttk.Entry(key_row, textvariable=self.key_var, show="*")
+        self.key_entry.pack(side="left", fill="x", expand=True)
+        self.show_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(key_row, text="Show", variable=self.show_var,
+                        command=lambda: self.key_entry.config(show="" if self.show_var.get() else "*")).pack(side="left")
+        ttk.Button(key_row, text="Forget", command=self._on_forget_key).pack(side="left", padx=(4, 0))
+        self.remember_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(tab_set, text="Remember key on this machine (DPAPI-protected on Windows)",
+                        variable=self.remember_var).pack(anchor="w")
+        ttk.Label(tab_set, text="Get a free key: https://auth.abuse.ch/", style="Muted.TLabel").pack(anchor="w", pady=(0, 8))
+        self.opt_background = tk.BooleanVar(value=True)
+        ttk.Checkbutton(tab_set, text="Keep running in tray when the window is closed",
+                        variable=self.opt_background).pack(anchor="w")
+        self.opt_update = tk.BooleanVar(value=True)
+        ttk.Checkbutton(tab_set, text="Check for updates", variable=self.opt_update).pack(anchor="w")
+        self.opt_startmin = tk.BooleanVar(value=bool(self._prefs.get("start_minimized", False)))
+        self.opt_autostart = tk.BooleanVar(value=_autostart.is_enabled())
+        ttk.Checkbutton(tab_set, text="Start minimized to tray",
+                        variable=self.opt_startmin, command=self._on_startmin_toggle).pack(anchor="w")
+        auto_cb = ttk.Checkbutton(tab_set, text="Start with Windows",
+                                  variable=self.opt_autostart, command=self._on_autostart_toggle)
+        auto_cb.pack(anchor="w")
+        if sys.platform != "win32":
+            auto_cb.state(["disabled"])
+        ttk.Checkbutton(tab_set, text="Dark mode", variable=self.dark_var,
+                        command=self._apply_theme).pack(anchor="w", pady=(2, 0))
 
         # --- History tab: recorded scans + detections (persistent DB) ---
         self.hist_stats_var = tk.StringVar(value="")
@@ -462,14 +526,24 @@ class AzulApp:
         det_sb = ttk.Scrollbar(tab_hist, orient="vertical", command=self.det_tree.yview)
         self.det_tree.configure(yscrollcommand=det_sb.set)
         self.det_tree.pack(fill="both", expand=True)
+        ttk.Label(tab_hist, text="Changes since last scan").pack(anchor="w", pady=(8, 2))
+        self.changes_var = tk.StringVar(value="")
+        ttk.Label(tab_hist, textvariable=self.changes_var, style="Muted.TLabel").pack(anchor="w")
+        ch_cols = ("change", "severity", "malware", "kind", "indicator")
+        self.changes_tree = ttk.Treeview(tab_hist, columns=ch_cols, show="headings", height=5)
+        for col, w in (("change", 105), ("severity", 90), ("malware", 200), ("kind", 130), ("indicator", 260)):
+            self.changes_tree.heading(col, text=col.capitalize())
+            self.changes_tree.column(col, width=w, stretch=(col == "indicator"))
+        self.changes_tree.pack(fill="both", expand=True, pady=(2, 0))
         hist_btns = ttk.Frame(tab_hist)
         hist_btns.pack(fill="x", pady=(6, 0))
         ttk.Button(hist_btns, text="Refresh history", command=self._refresh_history).pack(side="left")
         ttk.Button(hist_btns, text="Clear history…", command=self._clear_history).pack(side="right")
-        self.notebook.bind("<<NotebookTabChanged>>", lambda _e: self._refresh_history())
+        self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
 
         self._apply_theme()  # dark by default; also colours the tk widgets above
         self._refresh_history()
+        self._refresh_quarantine_tab()
 
     def _load_column_widths(self) -> dict:
         try:
@@ -566,8 +640,9 @@ class AzulApp:
             self.card_vars["high"].set(str(by.get("high", 0)))
             self.card_vars["medium"].set(str(by.get("medium", 0)))
             self.card_vars["low"].set(str(by.get("low", 0)))
+        _dot = "●" if st["total_iocs"] else "○"
         self.status_var.set(
-            f"Feed: {st['total_iocs']} IoCs · Updated: {st['last_feed_at'] or 'never'}"
+            f"{_dot} Feed: {st['total_iocs']} IoCs · Updated: {st['last_feed_at'] or 'never'}"
             f" · Key: {mask_key(self.key_var.get() or resolve_api_key(None, self.data_dir))}"
         )
 
@@ -672,6 +747,10 @@ class AzulApp:
             self.scanner.cancel = self.cancel  # restore scan-owned cancel event
             self.cancel.clear()
             self.monitor_btn.config(text="Start continuous monitoring")
+            if getattr(self, "monitor_btn_tab", None) is not None:
+                self.monitor_btn_tab.config(text="Start continuous monitoring")
+            if getattr(self, "monitor_status_var", None) is not None:
+                self.monitor_status_var.set("Monitoring is stopped.")
             self._log("[monitor] stopped")
             return
         paths = self._paths()
@@ -701,10 +780,28 @@ class AzulApp:
         self.scanner.cancel = self.monitor._stop  # share stop event with monitor
         self.monitor.start()
         self.monitor_btn.config(text="Stop monitoring")
+        if getattr(self, "monitor_btn_tab", None) is not None:
+            self.monitor_btn_tab.config(text="Stop monitoring")
+        if getattr(self, "monitor_status_var", None) is not None:
+            self.monitor_status_var.set(f"Monitoring — {', '.join(str(p) for p in paths)}")
+        if getattr(self, "monitor_paths_var", None) is not None:
+            self.monitor_paths_var.set("Watching: " + ", ".join(str(p) for p in paths))
         self._log(f"[monitor] watching {', '.join(paths)} (poll 10s, feed 1h)")
 
-    def _on_export(self):
+    def _report_source(self, monitor_only: bool = False):
+        """(ScanResult, feed_stats) to export, or None if the user declined
+        the empty-summary prompt. Scan exports always use the completed
+        snapshot; monitor exports are their own separate result."""
         from .models import ScanResult
+        if monitor_only:
+            if not getattr(self, "_monitor_threats", None):
+                messagebox.showinfo("AZUL", "No monitor alerts to export yet.")
+                return None
+            res = ScanResult(roots=list(getattr(self, "_monitor_roots", []) or self._paths()),
+                             threats=list(self._monitor_threats))
+            res.errors.append("Monitor alerts export — not a completed scan (no file coverage).")
+            res.status = "partial"
+            return res, self.store.stats()
         snapshot = getattr(self, "_last_scan_result", None)
         if snapshot is not None:
             # faithful export of the completed scan as it ran (roots, counts,
@@ -713,36 +810,117 @@ class AzulApp:
             res = snapshot
             feed = getattr(snapshot, "feed_stats", None) or getattr(self, "_last_scan_feed", None) \
                 or self.store.stats()
-        elif getattr(self, "_monitor_threats", None):
+            return res, feed
+        if getattr(self, "_monitor_threats", None):
             # monitor alerts have their own export when no scan snapshot exists
-            res = ScanResult(roots=list(getattr(self, "_monitor_roots", []) or self._paths()),
-                             threats=list(self._monitor_threats))
-            res.errors.append("Monitor alerts export — not a completed scan (no file coverage).")
-            res.status = "partial"
-            feed = self.store.stats()
-        elif not getattr(self, "_threats", None) and not messagebox.askyesno(
+            return self._report_source(monitor_only=True)
+        if not getattr(self, "_threats", None) and not messagebox.askyesno(
                 "AZUL", "No threats/scan loaded yet. Export an (empty) summary report anyway?"):
-            return
-        else:
-            res = ScanResult(roots=self._paths(), threats=list(self._threats))
-            feed = self.store.stats()
-        report = build_report(res, feed)
+            return None
+        res = ScanResult(roots=self._paths(), threats=list(self._threats))
+        return res, self.store.stats()
+
+    def _write_report_files(self, report, prefix: str = "azul-report") -> list:
         out_dir = self.data_dir / "reports"
         stamp = time.strftime("%Y%m%d-%H%M%S")
+        paths = [write_json_report(report, out_dir / f"{prefix}-{stamp}.json")]
+        for name, content in ((f"{prefix}-{stamp}.html", render_html(report)),
+                              (f"{prefix}-{stamp}.txt", render_text(report))):
+            p = out_dir / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content, encoding="utf-8")
+            paths.append(p)
+        return paths
+
+    def _write_support_files(self, redacted_report) -> list:
+        out_dir = self.data_dir / "reports"
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        txt_path = out_dir / f"azul-support-{stamp}.txt"
+        txt_path.parent.mkdir(parents=True, exist_ok=True)
+        txt_path.write_text(
+            "REDACTED SUPPORT REPORT (paths shortened, hashes truncated)\n\n"
+            + render_text(redacted_report), encoding="utf-8")
+        json_path = write_json_report(redacted_report, out_dir / f"azul-support-{stamp}.json")
+        return [txt_path, json_path]
+
+    def _on_export(self):
+        src = self._report_source()
+        if src is None:
+            return
+        res, feed = src
+        report = build_report(res, feed)
         try:
-            paths = [write_json_report(report, out_dir / f"azul-report-{stamp}.json")]
-            for name, content in ((f"azul-report-{stamp}.html", render_html(report)),
-                                  (f"azul-report-{stamp}.txt", render_text(report))):
-                p = out_dir / name
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_text(content, encoding="utf-8")
-                paths.append(p)
+            paths = self._write_report_files(report)
         except Exception as e:
             self._log(f"[export] failed: {e}")
-            messagebox.showerror("AZUL", f"Could not write reports to {out_dir}:\n{e}")
+            messagebox.showerror("AZUL", f"Could not write reports to {self.data_dir / 'reports'}:\n{e}")
             return
         self._log("Reports written: " + ", ".join(str(p) for p in paths))
         messagebox.showinfo("AZUL", "Reports written:\n" + "\n".join(str(p) for p in paths))
+
+    def _on_export_monitor(self):
+        src = self._report_source(monitor_only=True)
+        if src is None:
+            return
+        res, feed = src
+        report = build_report(res, feed)
+        try:
+            paths = self._write_report_files(report, prefix="azul-monitor")
+        except Exception as e:
+            self._log(f"[export] monitor export failed: {e}")
+            messagebox.showerror("AZUL", f"Could not write monitor export:\n{e}")
+            return
+        self._log("Monitor alert report written: " + ", ".join(str(p) for p in paths))
+        messagebox.showinfo("AZUL", "Monitor alert report written:\n" + "\n".join(str(p) for p in paths))
+
+    def _on_export_support(self):
+        """Redacted support export with a preview dialog. The full local
+        report is a separate, unredacted export (Export report button)."""
+        src = self._report_source()
+        if src is None:
+            return
+        res, feed = src
+        report = build_report(res, feed)
+        red, preview = redact_report(report, home=str(Path.home()))
+        win = tk.Toplevel(self.root)
+        self._support_preview_win = win
+        win.title("AZUL — redacted support report preview")
+        win.geometry("640x420")
+        win.transient(self.root)
+        ttk.Label(win, text="This is exactly what the support report will say. "
+                            "The full local report stays separate and unchanged.",
+                  style="Muted.TLabel", wraplength=600, justify="left").pack(anchor="w", padx=10, pady=(8, 4))
+        body = tk.Text(win, wrap="word", font=("Consolas", 9), height=16)
+        body.pack(fill="both", expand=True, padx=10, pady=(0, 6))
+        body.insert("end", "\n".join(preview) + "\n\n---\n\n" + render_text(red)[:6000])
+        body.config(state="disabled")
+        btns = ttk.Frame(win)
+        btns.pack(fill="x", padx=10, pady=(0, 10))
+
+        def do_write():
+            try:
+                paths = self._write_support_files(red)
+            except Exception as e:
+                self._log(f"[support] export failed: {e}")
+                messagebox.showerror("AZUL", f"Could not write support report:\n{e}", parent=win)
+                return
+            self._log("Redacted support report written: " + ", ".join(str(p) for p in paths))
+            try:
+                win.destroy()
+            except Exception:
+                pass
+            messagebox.showinfo("AZUL", "Redacted support report written:\n" + "\n".join(str(p) for p in paths))
+
+        self._support_write_btn = ttk.Button(btns, text="Write redacted support report",
+                                             style="Accent.TButton", command=do_write)
+        self._support_write_btn.pack(side="right")
+        ttk.Button(btns, text="Cancel", command=win.destroy).pack(side="right", padx=6)
+
+    def _on_local_only_preset(self):
+        self.opt_feed.set(False)
+        self.opt_deep.set(False)
+        self._log("[preset] local-only: feed updates and deep online checks off — "
+                  "scans use the local database only, no identifiers leave this PC.")
 
     def _clear_activity_log(self):
         self.log.config(state="normal")
@@ -817,6 +995,47 @@ class AzulApp:
                 (sev.upper() if self._sev_images else severity_label(sev, heuristic=_heur)),
                 d.get("malware") or "unknown",
                 d.get("kind") or "", d.get("indicator") or ""), tags=(sev,))
+        # --- changes since last equivalent scan ---
+        ch_tree = getattr(self, "changes_tree", None)
+        if ch_tree is not None:
+            ch_tree.delete(*ch_tree.get_children())
+            try:
+                ch = self.store.scan_changes()
+            except Exception:
+                ch = None
+            if ch and ch.get("current_scan_id") is not None:
+                if ch.get("equivalent"):
+                    self.changes_var.set(
+                        f"Scan #{ch['previous_scan_id']} → #{ch['current_scan_id']}: "
+                        f"{len(ch['new'])} new · {len(ch['recurring'])} recurring · "
+                        f"{len(ch['resolved'])} resolved · {len(ch['unchecked'])} unchecked")
+                else:
+                    self.changes_var.set(
+                        f"No previous equivalent scan (same roots) for scan "
+                        f"#{ch['current_scan_id']} — current findings shown as New.")
+                for label in ("new", "recurring", "resolved", "unchecked"):
+                    for it in ch.get(label, []):
+                        sev = (it.get("severity") or "low")
+                        _heur = (it.get("source") == "heuristic")
+                        ch_tree.insert("", "end", values=(
+                            label.upper(),
+                            (sev.upper() if self._sev_images else severity_label(sev, heuristic=_heur)),
+                            it.get("malware") or "unknown",
+                            it.get("kind") or "",
+                            it.get("path") or it.get("indicator") or ""), tags=(sev,))
+            else:
+                self.changes_var.set("No scans recorded yet.")
+
+    def _on_tab_changed(self, _event=None):
+        try:
+            cur = self.notebook.select()
+            tab = self.notebook.nametowidget(cur) if cur else None
+        except Exception:
+            tab = None
+        if tab is getattr(self, "tab_history", None):
+            self._refresh_history()
+        elif tab is getattr(self, "tab_quarantine", None):
+            self._refresh_quarantine_tab()
 
     def _on_kill(self):
         sel = self.tree.selection()
@@ -842,84 +1061,73 @@ class AzulApp:
             messagebox.showerror("AZUL", msg)
 
     def _on_quarantine_manager(self):
+        # Quarantine is a first-class tab now (no popup): switch to it and refresh.
+        try:
+            self.notebook.select(self.tab_quarantine)
+        except Exception:
+            pass
+        self._refresh_quarantine_tab()
+
+    def _refresh_quarantine_tab(self):
+        tree = getattr(self, "quar_tree", None)
+        if tree is None:
+            return
         qdir = self.data_dir / "quarantine"
-        win = tk.Toplevel(self.root)
-        win.configure(bg=(DARK_PALETTE if self.dark_var.get() else LIGHT_PALETTE)["bg"])
-        win.title("AZUL quarantine manager")
-        win.geometry("820x440")
-        win.transient(self.root)
-        ttk.Label(win, text=f"Quarantine folder: {qdir}", style="Muted.TLabel").pack(anchor="w", padx=8, pady=(8, 2))
-        cols = ("original", "sha256", "when", "exists")
-        tree = ttk.Treeview(win, columns=cols, show="headings", height=12)
-        for col, w in (("original", 380), ("sha256", 180), ("when", 150), ("exists", 70)):
-            tree.heading(col, text=col.capitalize())
-            tree.column(col, width=w)
-        tree.heading("sha256", text="SHA-256")
-        tree.pack(fill="both", expand=True, padx=8, pady=4)
-        state: dict = {"entries": []}
+        self._quar_entries = list_quarantine_entries(qdir)
+        tree.delete(*tree.get_children())
+        for i, e in enumerate(self._quar_entries):
+            exists_txt = "RECOVERY" if e.get("unindexed") else ("yes" if e.get("exists") else "MISSING")
+            tree.insert("", "end", iid=str(i), values=(
+                e.get("original_path", ""), (e.get("sha256", "") or "")[:16] + "...",
+                e.get("quarantined_at", "")[:19], exists_txt))
 
-        def refresh():
-            state["entries"] = list_quarantine_entries(qdir)
-            tree.delete(*tree.get_children())
-            for i, e in enumerate(state["entries"]):
-                exists_txt = "RECOVERY" if e.get("unindexed") else ("yes" if e.get("exists") else "MISSING")
-                tree.insert("", "end", iid=str(i), values=(
-                    e.get("original_path", ""), (e.get("sha256", "") or "")[:16] + "…",
-                    e.get("quarantined_at", "")[:19], exists_txt))
+    def _selected_quar_entry(self):
+        tree = getattr(self, "quar_tree", None)
+        sel = tree.selection() if tree is not None else []
+        entries = getattr(self, "_quar_entries", []) or []
+        return entries[int(sel[0])] if sel and int(sel[0]) < len(entries) else None
 
-        def selected_entry():
-            sel = tree.selection()
-            return state["entries"][int(sel[0])] if sel else None
+    def _on_quar_restore(self):
+        e = self._selected_quar_entry()
+        if not e:
+            messagebox.showwarning("AZUL", "Select an entry first.")
+            return
+        if e.get("unindexed"):
+            messagebox.showwarning(
+                "AZUL", "This file needs recovery: it is in quarantine but has no metadata record.\n"
+                        "Restore it manually from the quarantine folder.")
+            return
+        try:
+            out = restore_quarantined(e["quarantined_path"])
+            self._log(f"[quarantine] restored {e['quarantined_path']} -> {out}")
+            self._refresh_quarantine_tab()
+        except Exception as ex:
+            messagebox.showerror("AZUL", f"Restore failed: {ex}")
 
-        def do_restore():
-            e = selected_entry()
-            if not e:
-                messagebox.showwarning("AZUL", "Select an entry first.", parent=win)
-                return
-            if e.get("unindexed"):
-                messagebox.showwarning(
-                    "AZUL", "This file needs recovery: it is in quarantine but has no metadata record.\n"
-                            "Restore it manually from the quarantine folder.", parent=win)
-                return
-            try:
-                out = restore_quarantined(e["quarantined_path"])
-                self._log(f"[quarantine] restored {e['quarantined_path']} -> {out}")
-                refresh()
-            except Exception as ex:
-                messagebox.showerror("AZUL", f"Restore failed: {ex}", parent=win)
-
-        def do_purge():
-            e = selected_entry()
-            if not e:
-                messagebox.showwarning("AZUL", "Select an entry first.", parent=win)
-                return
-            if e.get("unindexed"):
-                messagebox.showwarning(
-                    "AZUL", "This file needs recovery: it is in quarantine but has no metadata record.\n"
-                            "Restore it manually from the quarantine folder.", parent=win)
-                return
-            if not messagebox.askyesno(
-                    "AZUL", f"PERMANENTLY delete this quarantined file?\n\n{e['quarantined_path']}\n\n"
-                            "This cannot be undone.", parent=win):
-                return
-            try:
-                hashes = hash_file(e["quarantined_path"])
-                if hashes["sha256"] != e.get("sha256"):
-                    raise RuntimeError("hash mismatch vs sidecar record — refusing to purge")
-                Path(e["quarantined_path"]).unlink()
-                Path(e["sidecar_path"]).unlink(missing_ok=True)
-                self._log(f"[quarantine] purged {e['quarantined_path']}")
-                refresh()
-            except Exception as ex:
-                messagebox.showerror("AZUL", f"Purge failed: {ex}", parent=win)
-
-        btns = ttk.Frame(win)
-        btns.pack(fill="x", padx=8, pady=(0, 8))
-        ttk.Button(btns, text="Restore selected", command=do_restore).pack(side="left")
-        ttk.Button(btns, text="Purge selected…", command=do_purge).pack(side="left", padx=6)
-        ttk.Button(btns, text="Refresh", command=refresh).pack(side="left")
-        ttk.Button(btns, text="Close", command=win.destroy).pack(side="right")
-        refresh()
+    def _on_quar_purge(self):
+        e = self._selected_quar_entry()
+        if not e:
+            messagebox.showwarning("AZUL", "Select an entry first.")
+            return
+        if e.get("unindexed"):
+            messagebox.showwarning(
+                "AZUL", "This file needs recovery: it is in quarantine but has no metadata record.\n"
+                        "Restore it manually from the quarantine folder.")
+            return
+        if not messagebox.askyesno(
+                "AZUL", f"PERMANENTLY delete this quarantined file?\n\n{e['quarantined_path']}\n\n"
+                        "This cannot be undone."):
+            return
+        try:
+            hashes = hash_file(e["quarantined_path"])
+            if hashes["sha256"] != e.get("sha256"):
+                raise RuntimeError("hash mismatch vs sidecar record - refusing to purge")
+            Path(e["quarantined_path"]).unlink()
+            Path(e["sidecar_path"]).unlink(missing_ok=True)
+            self._log(f"[quarantine] purged {e['quarantined_path']}")
+            self._refresh_quarantine_tab()
+        except Exception as ex:
+            messagebox.showerror("AZUL", f"Purge failed: {ex}")
 
     def _on_quarantine(self):
         sel = self.tree.selection()
@@ -973,7 +1181,7 @@ class AzulApp:
             txt.append(f"Remote: {t.remote}")
         if t.hashes.get("sha256"):
             txt.append(f"SHA-256: {t.hashes['sha256']}")
-        txt += ["", "Impact:", t.impact, "", "Recommended actions:"]
+        txt += ["", f"Why flagged: {why_flagged(t)}", "", "Impact:", t.impact, "", "Recommended actions:"]
         txt += [f"  - {r}" for r in t.remediation]
         txt += [f"\nNote: {n}" for n in t.notes]
         if t.reference:
@@ -1001,6 +1209,23 @@ class AzulApp:
                                  t.indicator, f"{t.confidence}%"),
                          tags=(t.severity,))
 
+    def _add_monitor_row(self, t: Threat):
+        tree = getattr(self, "monitor_tree", None)
+        if tree is None:
+            return
+        idx = len(getattr(self, "_monitor_threats", []) or [])
+        heur = (t.source == "heuristic")
+        try:
+            tree.insert("", "end", iid=f"m{idx}", text=str(idx),
+                        image=self._sev_image_for(t.severity, heur),
+                        values=((t.severity.upper() if self._sev_images
+                                 else severity_label(t.severity, heuristic=heur)),
+                                t.malware or "unknown", t.kind,
+                                t.indicator, f"{t.confidence}%"),
+                        tags=(t.severity,))
+        except Exception:
+            pass
+
     def _poll_queue(self):
         try:
             while True:
@@ -1013,6 +1238,7 @@ class AzulApp:
                     except AttributeError:
                         self._monitor_threats = [payload]
                     self._add_threat_row(payload)
+                    self._add_monitor_row(payload)
                     self._log(f"!!! [{severity_label(payload.severity, heuristic=(payload.source == 'heuristic'))}] {payload.title}: {payload.indicator}")
                     self._maybe_notify(payload)
                     by = {"high": 0, "medium": 0, "low": 0}

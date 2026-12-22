@@ -27,6 +27,62 @@ def threat_severity_label(threat) -> str:
                           heuristic=(getattr(threat, "source", "") == "heuristic"))
 
 
+def why_flagged(threat) -> str:
+    """One short, honest explanation of why a finding was raised.
+
+    Accepts a Threat object or a report dict. Confirmed IoC/hash matches
+    are worded differently from heuristic leads so the two are never
+    confused: heuristics state the pattern that fired and that it is not
+    proof on its own.
+    """
+    def _get(name, default=""):
+        if isinstance(threat, dict):
+            return threat.get(name, default) or default
+        return getattr(threat, name, default) or default
+
+    kind = (_get("kind") or "").lower()
+    source = (_get("source") or "").lower()
+    malware = _get("malware") or "unknown family"
+    confidence = _get("confidence", 0)
+    title = _get("title") or ""
+    notes = _get("notes") or []
+    confirmed = "Confirmed match" if source != "heuristic" else "Heuristic lead"
+
+    if kind in ("file_hash", "process_hash", "persistence_hash"):
+        scope = {"file_hash": "This file's hash",
+                 "process_hash": "This process executable's hash",
+                 "persistence_hash": "This autostart entry's target hash"}[kind]
+        return (f"{confirmed}: {scope} exactly matches a known-bad hash in the abuse.ch feed "
+                f"({malware}, feed confidence {confidence}%).")
+    if kind == "deep_online":
+        detail = next((n for n in notes if "Online deep-check" in n), "exact hash match")
+        return (f"{confirmed}: online deep-check found an exact hash record for this file "
+                f"({malware}, {detail})")
+    if kind == "fuzzy_match":
+        detail = notes[0] if notes else "shared fuzzy fingerprint with a known sample"
+        return f"Heuristic lead (weak evidence): {detail}"
+    if kind == "yara_match":
+        return (f"Heuristic lead: file content matched YARA rule for {malware} — "
+                "a pattern match, not an IoC verdict; corroborate before acting.")
+    if kind == "clamav_match":
+        return (f"{confirmed}: ClamAV signature match ({malware}) from the secondary engine.")
+    if kind == "network_connection":
+        return (f"{confirmed}: a live connection to a known-bad remote indicator was observed "
+                f"({malware}, feed confidence {confidence}%).")
+    if kind == "content_indicator":
+        return (f"{confirmed}: scanned text content references a known-bad indicator "
+                f"({malware}, feed confidence {confidence}%).")
+    if kind == "unsigned_executable" or (source == "heuristic" and "unsigned" in title.lower()):
+        detail = notes[0] if notes else "unsigned executable in a user-writable location"
+        return f"Heuristic lead: {detail}"
+    if kind == "persistence":
+        detail = notes[0] if notes else "unusual persistence entry"
+        return f"Heuristic lead: {detail}"
+    if notes:
+        return f"{confirmed}: {notes[0]}"
+    return f"{confirmed}: {title or kind or 'detection'} ({malware})."
+
+
 BASE = {
     "file_hash": 40,
     "process_hash": 40,

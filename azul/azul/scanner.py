@@ -370,9 +370,12 @@ class Scanner:
         if not force and sha:
             cached = self.store.deep_get(sha)
             if cached is not None:
+                self._log(f"[deep] {path}: cached result — no identifiers sent")
                 fields = Threat.__dataclass_fields__
                 return [Threat(**{k: v for k, v in d.items() if k in fields}) for d in cached]
         client = client or self._deep_client()
+        self._log(f"[deep] {path}: sending SHA-256 {sha[:12]}… to abuse.ch for exact lookup "
+                  "(file contents are never uploaded)")
         errors: list[str] = []
         threats: list[Threat] = []
         seen_sources: set[str] = set()
@@ -414,6 +417,7 @@ class Scanner:
             if status != "Valid":
                 imp = compute_imphash(path) if is_pe else None
                 if imp:
+                    self._log(f"[deep] {path}: no exact match — sending imphash {imp[:12]}… for fuzzy lookup")
                     try:
                         hits = 0
                         for raw in client.malwarebazaar_get_imphash(imp, limit=10):
@@ -437,6 +441,7 @@ class Scanner:
                         errors.append(f"MalwareBazaar get_imphash: {e}")
                 tlsh_hash = _fuzzy.compute_tlsh(path)
                 if tlsh_hash:
+                    self._log(f"[deep] {path}: sending TLSH {tlsh_hash[:12]}… for fuzzy lookup")
                     try:
                         hits = 0
                         for raw in client.malwarebazaar_get_tlsh(tlsh_hash, limit=10):
@@ -743,6 +748,13 @@ class Scanner:
                 client = None
             if client is not None:
                 capped = deep_candidates[: max(0, int(deep_max))]
+                result.deep_check_selection = [
+                    {"path": str(fp), "sha256": (h or {}).get("sha256", "")}
+                    for fp, h in capped]
+                self._log(f"[deep] selection preview: {len(deep_candidates)} unknown PE file(s) "
+                          f"eligible, {len(capped)} will be checked online. Per file, AZUL sends "
+                          "its SHA-256 (plus imphash/TLSH if unknown and not validly signed); "
+                          "file contents are never uploaded.")
                 if len(deep_candidates) > len(capped):
                     self._log(f"[deep] capping online checks at {len(capped)} of "
                               f"{len(deep_candidates)} unknown PE files (--deep-max)")

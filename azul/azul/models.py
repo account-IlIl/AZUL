@@ -146,6 +146,7 @@ class ScanResult:
     status: str = "complete"  # complete | partial | cancelled | failed
     files_discovered: int = 0  # candidate files seen (post self-exclusion)
     scan_settings: dict = field(default_factory=dict)
+    deep_check_selection: list = field(default_factory=list)  # files chosen for online deep-check
 
     def to_dict(self) -> dict:
         return {
@@ -168,6 +169,7 @@ class ScanResult:
             "status": self.status,
             "files_discovered": self.files_discovered,
             "scan_settings": dict(self.scan_settings),
+            "deep_check_selection": list(self.deep_check_selection),
             "threat_count": len(self.threats),
             "threats_by_severity": self.threats_by_severity(),
             "threats": [t.to_dict() for t in self.threats],

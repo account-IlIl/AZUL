@@ -12,6 +12,8 @@ classifies matches by severity, and produces text/HTML/JSON reports with
 remediation steps. Continuous monitoring keeps the feed fresh and rechecks
 new/changed files as they appear.
 
+Made by ox0n · [Discord support · ox0n.cloud](https://ox0n.cloud/)
+
 > **Honest scope:** AZUL is an IoC/hash-matching scanner. A "clean" result
 > means *no matches against the current feed* — not a guarantee of safety.
 > Run it alongside a realtime AV/EDR (e.g. Microsoft Defender), never
@@ -82,7 +84,7 @@ console window); for terminal use, `AZUL-CLI.exe` is the console build
 python/pythonw pairing as CPython. The build is
 not code-signed, so SmartScreen may warn: *More info → Run anyway*.
 Your data/feeds live in `%USERPROFILE%\.azul` regardless of install method,
-and uninstalling leaves that folder intact. **v1.3.8 is the current
+and uninstalling leaves that folder intact. **v1.3.9 is the current
 release**; older builds are kept on the Releases page as archived
 pre-releases if you ever need one.
 
@@ -125,7 +127,19 @@ malware family, potential impact and concrete remediation steps.
   local DB. Nothing is uploaded by scanning.
 - Feed refresh sends only your `Auth-Key` header in HTTPS requests.
 - `--online` lookups send a single hash/indicator you explicitly ask about.
+- **Deep online checks** (`--deep-online` / GUI "Deep online check") are
+  opt-in and send file-derived identifiers to abuse.ch: the file's
+  **SHA-256** for exact lookup, and — only when there is no exact match
+  and the file is not validly signed — its **imphash** (PE import profile)
+  and **TLSH** for fuzzy lookups. The selection is previewed/logged before
+  checks run, results are cached locally by SHA-256 for 30 days, and file
+  *contents* are never uploaded. Scan/`deep-check` with `--local-only`
+  (GUI: "Local-only preset") disables all of this — matching then uses
+  only the local feed database.
 - The API key is never written into reports or logs (only a masked form).
+  Saved keys are DPAPI-encrypted on Windows (`~/.azul/config.json` holds
+  an `api_key_dpapi` blob, removable with `azul feed --forget-key` or the
+  GUI Forget button); plaintext is only a legacy/non-Windows fallback.
   Keep `.env` / `~/.azul/config.json` private; both are git-ignored here.
 - Network checks read local connection tables (psutil, or `netstat` /
   PowerShell CIM on Windows); no traffic is captured.
@@ -148,11 +162,19 @@ malware family, potential impact and concrete remediation steps.
 azul gui        # or: python -m azul gui
 ```
 
-Add paths, tick options, **Scan now**. Threats are colour-coded
-(red/amber/green); select one for impact + remediation detail. Buttons also
-cover feed update, monitor on/off, report export, quarantine, **killing a
-malicious process** (identity-checked) and a **quarantine manager**
-(restore/purge). The **History tab** shows recorded scans and detections.
+Add paths, tick options, **Scan now**. The window is split into separate
+**Scan**, **Monitor**, **Quarantine**, **History** and **Settings** views:
+scan results lead with coverage/status and a "Why flagged" explanation per
+finding (confirmed IoC matches kept distinct from heuristic leads);
+Monitor shows continuous-monitoring status and alerts with their own
+export; Quarantine lists quarantined files (RECOVERY = metadata missing);
+History shows recorded scans, detections and **changes since the last
+equivalent scan** (new / recurring / resolved / unchecked). Credentials
+live in Settings. A **Local-only preset** turns off feed updates and deep
+online checks, and **Redacted support report…** previews a shareable
+report (shortened paths, truncated hashes) separate from the full local
+export. Buttons also cover feed update, monitor on/off, quarantine,
+**killing a malicious process** (identity-checked) and restore/purge.
 Closing the window keeps AZUL running in the **system tray** by default
 (uncheck “tray when closed” to quit on close; tray menu:
 open / toggle monitoring / scan now / quit), and detections raise **desktop
@@ -160,7 +182,7 @@ notifications** (always for high severity, otherwise when the GUI isn't
 focused). `azul monitor` notifications can be disabled with `--no-notify`.
 Optional **start-with-Windows minimized-to-tray** autostart and
 **single-instance** enforcement (relaunching AZUL brings the existing
-window forward) are available in the Threats tab toggles.
+window forward) are available in the Settings tab.
 The interface uses a **dark theme by default** (toggle it off in the Scan
 setup panel for the light theme).
 

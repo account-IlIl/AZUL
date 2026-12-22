@@ -1,13 +1,15 @@
 """Report generation: machine JSON, human text summary, self-contained HTML."""
 from __future__ import annotations
 
+import copy
 import html
 import json
+import re
 from pathlib import Path
 
 from . import __version__
 from .models import ScanResult, utcnow_iso
-from .severity import severity_label
+from .severity import severity_label, why_flagged
 
 
 def security_suggestions(result: ScanResult, feed_stats: dict, threats: list | None = None) -> list:
@@ -141,6 +143,7 @@ def render_text(report: dict) -> str:
             lines.append(f"    remote   : {t['remote']}")
         if t.get("hashes"):
             lines.append(f"    sha256   : {t['hashes'].get('sha256','')}")
+        lines.append(f"    why flagged: {why_flagged(t)}")
         lines.append(f"    impact   : {t['impact']}")
         lines.append("    remediation:")
         for step in t["remediation"]:
@@ -196,6 +199,7 @@ def render_html(report: dict) -> str:
              <b>Source:</b> {e(t['source'] or '?')}</p>
           <p><b>Indicator:</b> <code>{e(t['indicator'])}</code></p>
           {'<p>' + '<br>'.join(meta) + '</p>' if meta else ''}
+          <p><b>Why flagged:</b> {e(why_flagged(t))}</p>
           <p><b>Potential impact:</b> {e(t['impact'])}</p>
           <p><b>Recommended actions:</b></p><ul>{rems}</ul>{notes}
         </article>""")
@@ -257,3 +261,99 @@ def render_html(report: dict) -> str:
 <footer>{e(report['disclaimer'])}<br>Roots: {e(', '.join(s['roots']))}</footer>
 </body></html>
 """
+
+
+# -- redacted support reports ---------------------------------------------------
+# A support report is for sharing (issue threads, screenshots): it keeps the
+# useful structure — counts, kinds, families, coverage, errors — but removes
+# personal paths/usernames, PIDs and full hashes, and strips anything that
+# looks like a credential. The full local report stays separate and complete.
+
+_WIN_USER_RE = re.compile(r"[A-Za-z]:\\Users\\[^\\]+")
+_POSIX_USER_RE = re.compile(r"/(?:home|Users)/[^/]+")
+
+
+def _redact_text(text: str, home: str | None) -> str:
+    if not text:
+        return text
+    out = text
+    if home:
+        out = out.replace(home, "~")
+    out = _WIN_USER_RE.sub(r"<user-home>", out)
+    out = _POSIX_USER_RE.sub(r"<user-home>", out)
+    return out
+
+
+def _redact_path(path, home: str | None) -> str:
+    if not path:
+        return path
+    text = _redact_text(str(path), home)
+    # last two components survive (folder/file type context); hide the rest
+    parts = [p for p in re.split(r"[\\/]+", text) if p and p not in ("~", "<user-home>")]
+    if len(parts) <= 2:
+        return text
+    return "<redacted>/" + "/".join(parts[-2:])
+
+
+def _trunc_hash(value) -> str:
+    v = str(value or "")
+    return (v[:8] + "…") if len(v) > 8 else v
+
+
+def redact_report(report: dict, home: str | None = None) -> tuple[dict, list]:
+    """Return (redacted_copy, preview_lines). The input is not modified.
+
+    Preview lines describe every class of change so the user can see exactly
+    what a support report would contain before sharing it.
+    """
+    red = copy.deepcopy(report)
+    home = home or str(Path.home())
+    preview: list[str] = [
+        "Redacted support report — full local report is unchanged and kept separate.",
+        "Paths: home/user directories hidden (last two components kept).",
+        "Hashes truncated to 8 chars; PIDs removed; credential-like keys stripped.",
+    ]
+    scan = red.get("scan") or {}
+    if scan.get("roots"):
+        scan["roots"] = [_redact_path(r, home) for r in scan["roots"]]
+        preview.append(f"roots: {len(scan['roots'])} path(s) redacted")
+    for i, t in enumerate(scan.get("threats") or [], 1):
+        if t.get("path"):
+            t["path"] = _redact_path(t["path"], home)
+        if t.get("indicator") and ("\\" in str(t["indicator"]) or "/" in str(t["indicator"])):
+            t["indicator"] = _redact_path(t["indicator"], home)
+        if t.get("pid"):
+            t["pid"] = None
+        hashes = t.get("hashes") or {}
+        for k in ("md5", "sha1", "sha256"):
+            if hashes.get(k):
+                hashes[k] = _trunc_hash(hashes[k])
+        if t.get("process_name"):
+            t["process_name"] = Path(str(t["process_name"])).name
+        preview.append(
+            f"threat {i}: path/indicator redacted, hashes truncated"
+            + (", pid removed" if True else ""))
+    if scan.get("errors_sample"):
+        scan["errors_sample"] = [_redact_text(str(e), home) for e in scan["errors_sample"]]
+        preview.append(f"errors: {len(scan['errors_sample'])} line(s) — user paths hidden")
+    for sel in scan.get("deep_check_selection") or []:
+        if isinstance(sel, dict):
+            if sel.get("path"):
+                sel["path"] = _redact_path(sel["path"], home)
+            if sel.get("sha256"):
+                sel["sha256"] = _trunc_hash(sel["sha256"])
+
+    def _strip(obj):
+        if isinstance(obj, dict):
+            return {k: _strip(v) for k, v in obj.items()
+                    if not any(s in k.lower() for s in ("api_key", "auth_key", "apikey", "secret"))}
+        if isinstance(obj, list):
+            return [_strip(v) for v in obj]
+        return obj
+
+    red = _strip(red)
+    red["redacted"] = True
+    red["redaction_note"] = ("Support copy: paths are shortened, hashes truncated, PIDs removed. "
+                             "Use the full local report for exact evidence.")
+    preview.append("credential-like keys: stripped (none expected in a report)")
+    return red, preview

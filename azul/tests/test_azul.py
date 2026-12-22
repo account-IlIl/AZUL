@@ -1168,6 +1168,189 @@ class TestConfigDpapi(unittest.TestCase):
                 self.assertEqual(resolve_api_key(data_dir=base), "")
 
 
+class TestWhyFlagged(unittest.TestCase):
+    def test_confirmed_vs_heuristic_wording(self):
+        from azul.models import Threat
+        from azul.report import build_report, render_text
+        from azul.severity import why_flagged
+        confirmed = Threat(kind="file_hash", severity="high", score=90, title="Known bad",
+                           indicator="x.exe", malware="Fam", confidence=85, source="malwarebazaar")
+        w = why_flagged(confirmed)
+        self.assertTrue(w.startswith("Confirmed"), w)
+        self.assertIn("exactly matches", w)
+        fuzzy = Threat(kind="fuzzy_match", severity="low", score=30, title="Fuzzy",
+                       indicator="y.exe", malware="Fam2", confidence=40, source="heuristic",
+                       notes=["Weak fuzzy evidence: shared import profile."])
+        self.assertIn("Heuristic lead", why_flagged(fuzzy))
+        self.assertIn("Weak fuzzy", why_flagged(fuzzy))
+        net = {"kind": "network_connection", "source": "threatfox", "malware": "Bot",
+               "confidence": 75, "title": "C2", "notes": []}
+        self.assertIn("live connection", why_flagged(net))
+        txt = render_text(build_report(
+            __import__("azul.models", fromlist=["ScanResult"]).ScanResult(
+                roots=["/tmp"], threats=[confirmed]), {"total_iocs": 5}))
+        self.assertIn("why flagged:", txt)
+
+
+class TestScanChanges(unittest.TestCase):
+    def _scan(self, store, roots, threats, status="complete"):
+        from azul.models import ScanResult
+        res = ScanResult(started_at="2026-01-01T00:00:00Z", finished_at="2026-01-01T00:01:00Z",
+                         files_scanned=3, roots=list(roots), threats=list(threats), status=status)
+        return store.record_scan(res, source="test")
+
+    def test_new_recurring_resolved_unchecked(self):
+        from azul.models import Threat
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            base = Path(d)
+            root = str(base / "scope")
+            store = IOCStore(base / "ch.db")
+
+            def T(name, kind="file_hash", malware="Fam"):
+                p = str(base / "scope" / name)
+                return Threat(kind=kind, severity="high", score=90, title="t",
+                              indicator=p, malware=malware, path=p)
+
+            a, b = T("a.exe"), T("b.exe")
+            self._scan(store, [root], [a, b])
+            id2 = self._scan(store, [root], [b])
+            ch = store.scan_changes()
+            self.assertEqual(ch["current_scan_id"], id2)
+            self.assertTrue(ch["equivalent"])
+            self.assertEqual([i["path"] for i in ch["recurring"]], [b.path])
+            self.assertEqual([i["path"] for i in ch["resolved"]], [a.path])
+            self.assertEqual(ch["new"], [])
+            self.assertEqual(ch["unchecked"], [])
+            # partial current scan: nothing may be marked resolved
+            self._scan(store, [root], [], status="partial")
+            ch = store.scan_changes()
+            self.assertEqual(ch["resolved"], [])
+            self.assertEqual([i["path"] for i in ch["unchecked"]], [b.path])
+            # out-of-scope item (path outside roots) gone in a complete scan -> unchecked
+            outside = Threat(kind="persistence_hash", severity="high", score=90, title="t",
+                             indicator=str(base / "elsewhere" / "c.exe"), malware="Fam",
+                             path=str(base / "elsewhere" / "c.exe"))
+            self._scan(store, [root], [outside])
+            self._scan(store, [root], [])
+            ch = store.scan_changes()
+            self.assertEqual(ch["resolved"], [])
+            self.assertEqual(len(ch["unchecked"]), 1)
+            store.close()
+
+
+class TestRedactedReport(unittest.TestCase):
+    def test_paths_hashes_pid_redacted_original_kept(self):
+        from azul.models import ScanResult, Threat
+        from azul.report import build_report, redact_report, render_text
+        home = r"C:\Users\alice"
+        path = home + r"\Downloads\evil.exe"
+        res = ScanResult(started_at="2026-01-01T00:00:00Z", roots=[home + r"\Downloads"],
+                         threats=[Threat(kind="file_hash", severity="high", score=90, title="t",
+                                         indicator=path, malware="Fam", path=path, pid=4242,
+                                         process_name="evil.exe",
+                                         hashes={"sha256": "a" * 64, "md5": "b" * 32},
+                                         source="test")])
+        report = build_report(res, {"total_iocs": 12})
+        red, preview = redact_report(report, home=home)
+        blob = json.dumps(red)
+        self.assertNotIn("alice", blob)
+        self.assertNotIn("a" * 64, blob)
+        self.assertTrue(red["redacted"])
+        self.assertIsNone(red["scan"]["threats"][0]["pid"])
+        self.assertIn("aaaaaaaa", blob)
+        self.assertTrue(any("threat 1" in line for line in preview))
+        self.assertIn(home, report["scan"]["threats"][0]["path"])  # original untouched
+        self.assertIn("evil.exe", render_text(red))
+
+
+class TestDeepSelectionPreview(unittest.TestCase):
+    def test_selection_recorded_and_logged(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            base = Path(d)
+            scan = base / "s"; scan.mkdir()
+            (scan / "prog.exe").write_bytes(b"not a real PE, candidate by suffix")
+            logs: list = []
+            store = IOCStore(base / "deep.db")
+            scanner = Scanner(store, log_cb=logs.append)
+            scanner.online_client = _FakeDeepClient()
+            res = scanner.scan_paths([scan], scan_processes_flag=False, scan_network_flag=False,
+                                     deep_flag=True, use_cache=False, workers=1)
+            self.assertEqual(len(res.deep_check_selection), 1)
+            self.assertIn("prog.exe", res.deep_check_selection[0]["path"])
+            self.assertTrue(any("[deep] selection preview" in m for m in logs), logs)
+            self.assertTrue(any("sending SHA-256" in m for m in logs), logs)
+            store.close()
+
+
+class TestCliLocalOnlyAndSupport(unittest.TestCase):
+    def test_parser_flags(self):
+        from azul.cli import build_parser
+        args = build_parser().parse_args(["scan", "--local-only", "--deep-online"])
+        self.assertTrue(args.local_only)
+        self.assertTrue(args.deep_online)
+        hargs = build_parser().parse_args(["history", "--changes"])
+        self.assertTrue(hargs.changes)
+
+    def test_local_only_scan_writes_redacted_support(self):
+        from azul.cli import main
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            base = Path(d)
+            scan = base / "s"; scan.mkdir()
+            (scan / "note.txt").write_text("plain text fixture")
+            rc = main(["scan", str(scan), "--local-only", "--deep-online", "--redacted-support",
+                       "--no-processes", "--no-network", "--no-persistence",
+                       "--data-dir", str(base / "data"), "--output-dir", str(base / "out")])
+            self.assertEqual(rc, 0)
+            support = sorted((base / "out").glob("azul-support-*.json"))
+            self.assertTrue(support, list((base / "out").iterdir()))
+            data = json.loads(support[0].read_text(encoding="utf-8"))
+            self.assertTrue(data["redacted"])
+            self.assertTrue(data["scan"]["scan_settings"]["local_only"])
+            self.assertFalse(data["scan"]["scan_settings"]["deep_online"])
+
+
+class TestGuiViews(unittest.TestCase):
+    def test_separate_views_and_presets(self):
+        try:
+            root, app, tmp = TestGuiBackground._make_app(self)
+        except Exception as e:
+            self.skipTest(f"no Tk display available: {e}")
+        try:
+            tabs = [app.notebook.tab(i, "text") for i in range(app.notebook.index("end"))]
+            self.assertEqual(tabs, ["Scan", "Monitor", "Quarantine", "History", "Settings"])
+            self.assertTrue(hasattr(app, "monitor_tree"))
+            self.assertTrue(hasattr(app, "quar_tree"))
+            self.assertTrue(hasattr(app, "changes_tree"))
+            self.assertTrue(hasattr(app, "monitor_btn_tab"))
+            app._on_quarantine_manager()
+            sel = app.notebook.nametowidget(app.notebook.select())
+            self.assertIs(sel, app.tab_quarantine)
+            app.opt_feed.set(True)
+            app.opt_deep.set(True)
+            app._on_local_only_preset()
+            self.assertFalse(app.opt_feed.get())
+            self.assertFalse(app.opt_deep.get())
+            # why flagged appears in the detail pane
+            from azul.models import Threat as _Threat
+            app._add_threat_row(_Threat(kind="file_hash", severity="high", score=90, title="x",
+                                        indicator="y.exe", malware="Fam", confidence=80,
+                                        source="malwarebazaar"))
+            app.tree.selection_set("0")
+            app._on_select()
+            self.assertIn("Why flagged:", app.detail.get("1.0", "end"))
+            # support files write + stay under data dir
+            from azul.models import ScanResult as _SR
+            from azul.report import build_report as _br, redact_report as _rr
+            res = _SR(roots=[tmp.name])
+            red, _prev = _rr(_br(res, app.store.stats()))
+            paths = app._write_support_files(red)
+            self.assertTrue(all(p.exists() for p in paths))
+            self.assertIn("REDACTED SUPPORT REPORT", paths[0].read_text(encoding="utf-8"))
+        finally:
+            app._final_close()
+            tmp.cleanup()
+
+
 class TestGuiTheme(unittest.TestCase):
     def test_dark_by_default_and_toggle(self):
         try:

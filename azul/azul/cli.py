@@ -30,7 +30,8 @@ from .feed import import_iocs_json, refresh_feed
 from .models import utcnow_iso
 from .severity import severity_label
 from .monitor import Monitor
-from .report import build_report, render_html, render_text, write_json_report
+from .report import (build_report, redact_report, render_html, render_text,
+                     write_json_report)
 from .scanner import Scanner, hash_file, quarantine_file, restore_quarantined
 from .store import IOCStore
 
@@ -104,7 +105,10 @@ def cmd_feed(args) -> int:
 def _do_scan(args, paths) -> int:
     store = _store(args)
     feed_stats = store.stats()
-    if not args.offline:
+    local_only = bool(getattr(args, "local_only", False))
+    if local_only:
+        print("[preset] local-only: no feed update, no deep online checks — local DB only.")
+    if not args.offline and not local_only:
         try:
             client = _client(args)
             summary = refresh_feed(
@@ -119,7 +123,7 @@ def _do_scan(args, paths) -> int:
         except Exception as e:
             print(f"Feed update failed ({e}); scanning against local DB only.", file=sys.stderr)
     elif store.stats()["total_iocs"] == 0:
-        print("WARNING: offline with an empty local feed — scan will match nothing.", file=sys.stderr)
+        print("WARNING: offline/local-only with an empty local feed — scan will match nothing.", file=sys.stderr)
 
     from . import engines as _engines
     scanner = Scanner(store)
@@ -129,7 +133,7 @@ def _do_scan(args, paths) -> int:
     scanner.yara_dirs = [args.yara_rules] if args.yara_rules else None
     scanner.clamav_enabled = bool(args.clamav)
     scanner.clamav_path = args.clamav_path
-    scanner.deep_enabled = bool(args.deep_online)
+    scanner.deep_enabled = bool(args.deep_online) and not local_only
     exts = None
     if args.extensions:
         exts = {e.strip() for e in args.extensions.split(",") if e.strip()}
@@ -158,6 +162,14 @@ def _do_scan(args, paths) -> int:
     )
     print()
     result.feed_stats = feed_stats
+    result.scan_settings = {
+        "offline": bool(getattr(args, "offline", False)) or local_only,
+        "local_only": local_only, "deep_online": bool(scanner.deep_enabled),
+        "processes": not args.no_processes, "network": not args.no_network,
+        "content_scan": bool(args.content_scan), "persistence": bool(scanner.check_persistence),
+        "heuristics": bool(scanner.heuristics), "yara": bool(scanner.yara_enabled),
+        "clamav": bool(scanner.clamav_enabled), "workers": int(args.workers),
+    }
     try:
         store.record_scan(result, source="cli scan")
     except Exception as e:
@@ -186,6 +198,18 @@ def _do_scan(args, paths) -> int:
         written.append(p)
     for p in written:
         print(f"Report written: {p}")
+    if getattr(args, "redacted_support", False):
+        red, preview = redact_report(report)
+        for line in preview:
+            print(f"  [support] {line}")
+        sp_txt = out_dir / f"azul-support-{stamp}.txt"
+        sp_txt.parent.mkdir(parents=True, exist_ok=True)
+        sp_txt.write_text(
+            "REDACTED SUPPORT REPORT (paths shortened, hashes truncated)\n\n"
+            + render_text(red), encoding="utf-8")
+        sp_json = write_json_report(red, out_dir / f"azul-support-{stamp}.json")
+        print(f"Redacted support report written: {sp_txt}")
+        print(f"Redacted support report written: {sp_json}")
     if getattr(result, "status", "complete") == "cancelled":
         return 130
     if getattr(result, "status", "complete") == "failed":
@@ -415,7 +439,28 @@ def cmd_history(args) -> int:
         return 0
     if args.json:
         print(json.dumps({"stats": store.detection_stats(), "scans": store.list_scans(args.limit),
-                          "detections": store.recent_detections(args.limit)}, indent=2))
+                          "detections": store.recent_detections(args.limit),
+                          "changes": store.scan_changes()}, indent=2))
+        return 0
+    if getattr(args, "changes", False):
+        ch = store.scan_changes()
+        if ch["current_scan_id"] is None:
+            print("No scans recorded yet.")
+        elif not ch["equivalent"]:
+            print(f"Changes since last scan: no previous equivalent scan (same roots) "
+                  f"for scan #{ch['current_scan_id']}.")
+            for label in ("new", "recurring"):
+                for it in ch[label]:
+                    print(f"  {label.upper():<10} [{it['severity']}] {it['kind']} "
+                          f"{it['malware'] or '?'} :: {it['indicator']}")
+        else:
+            print(f"Changes since last scan (#{ch['previous_scan_id']} -> #{ch['current_scan_id']}): "
+                  f"{len(ch['new'])} new, {len(ch['recurring'])} recurring, "
+                  f"{len(ch['resolved'])} resolved, {len(ch['unchecked'])} unchecked")
+            for label in ("new", "recurring", "resolved", "unchecked"):
+                for it in ch[label]:
+                    print(f"  {label.upper():<10} [{it['severity']}] {it['kind']} "
+                          f"{it['malware'] or '?'} :: {it['path'] or it['indicator']}")
         return 0
     st = store.detection_stats()
     print(f"Scans recorded: {st['total_scans']}  Detections: {st['total_detections']} "
@@ -464,6 +509,9 @@ def cmd_deep_check(args) -> int:
     client = _client(args)  # exits with guidance when no Auth-Key
     scanner = Scanner(store)
     scanner.online_client = client
+    print(f"Deep-check preview: {len(args.paths)} file(s) will be looked up online.")
+    print("  Sent per file: SHA-256 (exact lookup). If unknown and not validly signed, "
+          "imphash/TLSH are also sent for fuzzy lookup. File contents are never uploaded.")
     total = 0
     had_error = False
     for pstr in args.paths:
@@ -630,6 +678,10 @@ def build_parser() -> argparse.ArgumentParser:
     common(sp)
     sp.add_argument("paths", nargs="*", help="files/dirs to scan (default: Downloads, Desktop, Documents)")
     sp.add_argument("--offline", action="store_true", help="do not update the feed; use local DB only")
+    sp.add_argument("--local-only", action="store_true",
+                    help="local-only preset: offline + no deep online checks (identifiers stay on this PC)")
+    sp.add_argument("--redacted-support", action="store_true",
+                    help="also write a redacted support report (shortened paths, truncated hashes) and print a preview")
     sp.add_argument("--feed-days", type=int, default=7, help="ThreatFox lookback days (1-7)")
     sp.add_argument("--feed-hours", type=int, default=48, help="MalwareBazaar lookback hours (1-168)")
     sp.add_argument("--urlhaus-limit", type=int, default=1000)
@@ -714,6 +766,8 @@ def build_parser() -> argparse.ArgumentParser:
     common(sp)
     sp.add_argument("--limit", type=int, default=20)
     sp.add_argument("--json", action="store_true")
+    sp.add_argument("--changes", action="store_true",
+                    help="show new/recurring/resolved/unchecked findings vs the previous equivalent scan")
     sp.add_argument("--clear", action="store_true", help="delete all recorded scan history + detections")
     sp.add_argument("--yes", action="store_true", help="skip the clear confirmation prompt")
     sp.set_defaults(func=cmd_history)
