@@ -24,7 +24,8 @@ from pathlib import Path
 
 from . import __version__
 from .abusech import AbuseChClient, AbuseChError
-from .config import db_path, default_data_dir, mask_key, reports_dir, resolve_api_key, save_api_key
+from .config import (db_path, default_data_dir, forget_api_key, mask_key, reports_dir,
+                     resolve_api_key, save_api_key)
 from .feed import import_iocs_json, refresh_feed
 from .models import utcnow_iso
 from .severity import severity_label
@@ -84,6 +85,10 @@ def cmd_feed(args) -> int:
     if args.save_key:
         p = save_api_key(args.save_key, _data_dir(args))
         print(f"Saved Auth-Key {mask_key(args.save_key)} to {p} (keep this file private).")
+        return 0
+    if getattr(args, "forget_key", False):
+        removed = forget_api_key(_data_dir(args))
+        print("Saved Auth-Key forgotten." if removed else "No saved Auth-Key found.")
         return 0
     client = _client(args)
     summary = refresh_feed(
@@ -660,6 +665,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--stats", action="store_true", help="print DB statistics as JSON and exit")
     sp.add_argument("--import-json", default=None, help="import ThreatFox-shaped JSON (air-gapped/demo use)")
     sp.add_argument("--save-key", default=None, metavar="KEY", help="save Auth-Key to <data-dir>/config.json and exit")
+    sp.add_argument("--forget-key", action="store_true", help="delete the saved Auth-Key from <data-dir>/config.json and exit")
     sp.set_defaults(func=cmd_feed)
 
     sp = sub.add_parser("check-file", help="hash one file and match it (local DB, optionally online)")

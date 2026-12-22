@@ -1146,6 +1146,28 @@ class TestQuarantineRecovery(unittest.TestCase):
             self.assertEqual(list(qdir.glob(".pending-*.json")), [])
 
 
+class TestConfigDpapi(unittest.TestCase):
+    def test_windows_dpapi_roundtrip_migration_forget(self):
+        if not sys.platform.startswith("win"):
+            self.skipTest("DPAPI is Windows-only")
+        from azul.config import forget_api_key, resolve_api_key, save_api_key
+        clean_env = {k: v for k, v in os.environ.items()
+                     if k not in ("ABUSECH_API_KEY", "AZUL_API_KEY")}
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            base = Path(d)
+            with patch.dict(os.environ, clean_env, clear=True):
+                (base / "config.json").write_text(
+                    json.dumps({"api_key": "dummy-legacy-key-123456"}), encoding="utf-8")
+                self.assertEqual(resolve_api_key(data_dir=base), "dummy-legacy-key-123456")
+                save_api_key("dummy-legacy-key-123456", base)
+                raw = (base / "config.json").read_text(encoding="utf-8")
+                self.assertNotIn("dummy-legacy-key", raw)
+                self.assertIn("api_key_dpapi", raw)
+                self.assertEqual(resolve_api_key(data_dir=base), "dummy-legacy-key-123456")
+                self.assertTrue(forget_api_key(base))
+                self.assertEqual(resolve_api_key(data_dir=base), "")
+
+
 class TestGuiTheme(unittest.TestCase):
     def test_dark_by_default_and_toggle(self):
         try:

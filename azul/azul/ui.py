@@ -30,7 +30,7 @@ from .notify import Notifier
 from .severity import severity_label
 from .single_instance import AlreadyRunningError, SingleInstance
 from .abusech import AbuseChClient
-from .config import db_path, mask_key, resolve_api_key, save_api_key
+from .config import db_path, forget_api_key, mask_key, resolve_api_key, save_api_key
 from .feed import refresh_feed
 from .models import Threat, utcnow_iso
 from .monitor import Monitor
@@ -292,6 +292,7 @@ class AzulApp:
         self.show_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(key_row, text="Show", variable=self.show_var,
                         command=lambda: self.key_entry.config(show="" if self.show_var.get() else "*")).pack(side="left")
+        ttk.Button(key_row, text="Forget", command=self._on_forget_key).pack(side="left", padx=(4, 0))
         self.remember_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(left, text="Remember key on this machine", variable=self.remember_var).pack(anchor="w")
         ttk.Checkbutton(left, text="Dark mode", variable=self.dark_var,
@@ -569,6 +570,11 @@ class AzulApp:
             f"Feed: {st['total_iocs']} IoCs · Updated: {st['last_feed_at'] or 'never'}"
             f" · Key: {mask_key(self.key_var.get() or resolve_api_key(None, self.data_dir))}"
         )
+
+    def _on_forget_key(self):
+        removed = forget_api_key(self.data_dir)
+        self.key_var.set("")
+        self._log("[key] saved key forgotten" if removed else "[key] no saved key found")
 
     def _client(self) -> AbuseChClient:
         key = (self.key_var.get() or "").strip()
