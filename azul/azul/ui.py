@@ -36,7 +36,7 @@ from .models import Threat, utcnow_iso
 from .monitor import Monitor
 from .report import build_report, render_html, render_text, write_json_report
 from .scanner import (Scanner, hash_file, list_quarantine_entries, quarantine_file,
-                      restore_quarantined, terminate_process)
+                      reconcile_quarantine, restore_quarantined, terminate_process)
 from .store import IOCStore
 
 # --- colour themes (dark is the default; toggle in the Scan setup panel) ---
@@ -100,6 +100,14 @@ class AzulApp:
                       f"(feed updated {_st['last_feed_at'] or 'never'}).")
             if not _st["total_iocs"]:
                 self._log("Tip: click 'Update threat feed' (or run `azul feed`) to load intelligence.")
+        except Exception:
+            pass
+        try:
+            _rec = reconcile_quarantine(self.data_dir / "quarantine")
+            if _rec["finalized"] or _rec["discarded"] or _rec["problems"] or _rec["unindexed"]:
+                self._log(f"[quarantine] recovery check: finalized={_rec['finalized']} "
+                          f"discarded={_rec['discarded']} problems={len(_rec['problems'])} "
+                          f"unindexed={len(_rec['unindexed'])}")
         except Exception:
             pass
         self.root.after(120, self._poll_queue)
@@ -848,9 +856,10 @@ class AzulApp:
             state["entries"] = list_quarantine_entries(qdir)
             tree.delete(*tree.get_children())
             for i, e in enumerate(state["entries"]):
+                exists_txt = "RECOVERY" if e.get("unindexed") else ("yes" if e.get("exists") else "MISSING")
                 tree.insert("", "end", iid=str(i), values=(
                     e.get("original_path", ""), (e.get("sha256", "") or "")[:16] + "…",
-                    e.get("quarantined_at", "")[:19], "yes" if e.get("exists") else "MISSING"))
+                    e.get("quarantined_at", "")[:19], exists_txt))
 
         def selected_entry():
             sel = tree.selection()
@@ -860,6 +869,11 @@ class AzulApp:
             e = selected_entry()
             if not e:
                 messagebox.showwarning("AZUL", "Select an entry first.", parent=win)
+                return
+            if e.get("unindexed"):
+                messagebox.showwarning(
+                    "AZUL", "This file needs recovery: it is in quarantine but has no metadata record.\n"
+                            "Restore it manually from the quarantine folder.", parent=win)
                 return
             try:
                 out = restore_quarantined(e["quarantined_path"])
@@ -872,6 +886,11 @@ class AzulApp:
             e = selected_entry()
             if not e:
                 messagebox.showwarning("AZUL", "Select an entry first.", parent=win)
+                return
+            if e.get("unindexed"):
+                messagebox.showwarning(
+                    "AZUL", "This file needs recovery: it is in quarantine but has no metadata record.\n"
+                            "Restore it manually from the quarantine folder.", parent=win)
                 return
             if not messagebox.askyesno(
                     "AZUL", f"PERMANENTLY delete this quarantined file?\n\n{e['quarantined_path']}\n\n"
@@ -905,10 +924,28 @@ class AzulApp:
         if t.kind not in ("file_hash", "process_hash") or not t.path or not Path(t.path).exists():
             messagebox.showwarning("AZUL", "Only file/process detections with an existing path can be quarantined.")
             return
+        # bind the action to the scan-time identity: recheck before moving
+        expected_sha = (t.hashes or {}).get("sha256")
+        if expected_sha:
+            try:
+                current_sha = hash_file(t.path)["sha256"]
+            except Exception as e:
+                messagebox.showerror("AZUL", f"Could not read the file to verify it:\n{e}")
+                return
+            if current_sha.lower() != expected_sha.lower():
+                messagebox.showerror(
+                    "AZUL", "This file has changed since the scan (SHA-256 mismatch).\n"
+                            "Re-run the scan before quarantining it.")
+                self._log("[quarantine] aborted: file changed since scan")
+                return
         if not messagebox.askyesno("AZUL", f"Quarantine this file?\n\n{t.path}\n\nIt will be moved (not deleted) and can be restored with `azul quarantine <path> --restore`."):
             return
         try:
-            meta = quarantine_file(t.path, self.data_dir / "quarantine")
+            meta = quarantine_file(
+                t.path, self.data_dir / "quarantine",
+                meta_extra={"threat_kind": t.kind, "threat_severity": t.severity,
+                            "threat_malware": t.malware, "threat_score": t.score,
+                            "threat_source": t.source})
             self._log(f"Quarantined {meta['original_path']} -> {meta['quarantined_path']}")
             messagebox.showinfo("AZUL", f"Quarantined to:\n{meta['quarantined_path']}")
         except Exception as e:

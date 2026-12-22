@@ -713,6 +713,32 @@ class TestGuiBackground(unittest.TestCase):
         finally:
             tmp.cleanup()
 
+    def test_quarantine_aborts_when_file_changed_since_scan(self):
+        try:
+            root, app, tmp = self._make_app()
+        except Exception as e:
+            self.skipTest(f"no Tk display available: {e}")
+        try:
+            from azul.models import Threat as _Threat
+            from azul.scanner import hash_file as _hf
+            f = Path(tmp.name) / "victim.txt"
+            f.write_text("revision-one")
+            t = _Threat(kind="file_hash", severity="high", score=90, title="x",
+                        indicator=str(f), path=str(f), hashes=_hf(f), source="test")
+            app._add_threat_row(t)
+            app.tree.selection_set("0")
+            f.write_text("revision-two-changed-since-scan")
+            with patch("azul.ui.messagebox.askyesno", return_value=True), \
+                    patch("azul.ui.messagebox.showerror") as err:
+                app._on_quarantine()
+            err.assert_called_once()
+            self.assertTrue(f.exists())
+            self.assertEqual(f.read_text(), "revision-two-changed-since-scan")
+            self.assertEqual(list((app.data_dir / "quarantine").glob("*")) if (app.data_dir / "quarantine").exists() else [], [])
+        finally:
+            app._final_close()
+            tmp.cleanup()
+
     def test_tray_unavailable_confirm_dialog(self):
         import types
         from unittest.mock import patch
@@ -1040,6 +1066,83 @@ class TestScanStatus(unittest.TestCase):
             self.assertEqual(res2.status, "failed")
             self.assertTrue(any("kaput" in e for e in res2.errors))
             store.close()
+
+
+class TestQuarantineRecovery(unittest.TestCase):
+    def test_failed_sidecar_write_recovers_on_list(self):
+        from azul.scanner import _write_json_atomic, quarantine_file, list_quarantine_entries, restore_quarantined
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            base = Path(d)
+            src = base / "note.txt"
+            src.write_text("important text")
+            qdir = base / "q"
+            real_write = _write_json_atomic
+            calls = {"n": 0}
+
+            def flaky(path, data):
+                calls["n"] += 1
+                if calls["n"] == 2:
+                    raise OSError("simulated metadata failure")
+                return real_write(path, data)
+
+            with patch("azul.scanner._write_json_atomic", side_effect=flaky):
+                with self.assertRaises(OSError):
+                    quarantine_file(src, qdir)
+            self.assertFalse(src.exists())  # moved, but not yet indexed
+            entries = list_quarantine_entries(qdir)  # reconciles + finalizes
+            self.assertEqual(len(entries), 1)
+            self.assertTrue(entries[0]["exists"])
+            out = restore_quarantined(entries[0]["quarantined_path"])
+            self.assertEqual(Path(out).read_text(), "important text")
+
+    def test_failed_move_leaves_original_and_no_pending(self):
+        from azul.scanner import quarantine_file, list_quarantine_entries
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            base = Path(d)
+            src = base / "note.txt"
+            src.write_text("stay here")
+            qdir = base / "q"
+            with patch("azul.scanner._shutil.move", side_effect=OSError("move failed")):
+                with self.assertRaises(OSError):
+                    quarantine_file(src, qdir)
+            self.assertTrue(src.exists())
+            self.assertEqual(list_quarantine_entries(qdir), [])
+            self.assertEqual(list(qdir.glob(".pending-*.json")), [])
+
+    def test_unindexed_file_listed_for_recovery(self):
+        from azul.scanner import list_quarantine_entries, restore_quarantined
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            qdir = Path(d) / "q"
+            qdir.mkdir()
+            stray = qdir / "20261213-120000__stray.bin"
+            stray.write_bytes(b"stray")
+            entries = list_quarantine_entries(qdir)
+            self.assertEqual(len(entries), 1)
+            self.assertTrue(entries[0].get("unindexed"))
+            with self.assertRaises(RuntimeError):
+                restore_quarantined(stray)
+
+    def test_crashed_after_move_reconciles(self):
+        import shutil as _shutil
+        from azul.scanner import _write_json_atomic, hash_file, list_quarantine_entries
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            base = Path(d)
+            src = base / "note.txt"
+            src.write_text("moved but not indexed")
+            qdir = base / "q"; qdir.mkdir()
+            dest = qdir / "20261213-120000__abcd1234__note.txt"
+            _shutil.copy(str(src), str(dest))
+            src.unlink()  # simulate crash between move and sidecar write
+            h = hash_file(dest)
+            _write_json_atomic(qdir / ".pending-deadbeef.json", {
+                "original_path": str(src), "quarantined_path": str(dest),
+                "sha256": h["sha256"], "md5": h["md5"], "sha1": h["sha1"],
+                "quarantined_at": "2026-12-13T12:00:00Z", "item_id": "deadbeef",
+                "state": "pending"})
+            entries = list_quarantine_entries(qdir)
+            self.assertEqual(len(entries), 1)
+            self.assertEqual(entries[0]["original_path"], str(src))
+            self.assertEqual(list(qdir.glob(".pending-*.json")), [])
 
 
 class TestGuiTheme(unittest.TestCase):

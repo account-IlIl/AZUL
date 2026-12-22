@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -1044,13 +1045,127 @@ def terminate_process(pid: int | None, expected_name: str | None = None) -> tupl
         return False, f"failed to terminate pid {pid}: {e}"
 
 
+def _sidecar_path_for(dest) -> Path:
+    return Path(str(dest) + ".azul.json")
+
+
+def _write_json_atomic(path: Path, data) -> None:
+    """Write JSON via tmp-file + os.replace (crash-safe), fsync best-effort."""
+    import json as _json
+    tmp = Path(str(path) + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(_json.dumps(data, indent=2))
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+    try:
+        dfd = os.open(str(Path(path).parent), os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass
+
+
+def reconcile_quarantine(quarantine_dir, log_cb=None) -> dict:
+    """Settle interrupted quarantine operations found in qdir.
+
+    Pending records (.pending-<id>.json, written before the move) are:
+      * finalized — dest exists with matching hash: sidecar is written
+        from the pending record (completing an interrupted move);
+      * discarded — original still intact (move never happened, or a
+        partial dest copy was removed): pending record dropped;
+      * problems — dest exists but hash mismatches with no intact original:
+        left in place (pending kept) for manual recovery.
+    Also sweeps for files with no sidecar/pending record (unindexed).
+    Returns {"finalized": n, "discarded": n, "problems": [...], "unindexed": [...]}.
+    """
+    import json as _json
+    qdir = Path(quarantine_dir)
+    result = {"finalized": 0, "discarded": 0, "problems": [], "unindexed": []}
+    if not qdir.is_dir():
+        return result
+
+    def _log(m):
+        if log_cb:
+            try:
+                log_cb(m)
+            except Exception:
+                pass
+
+    indexed: set[str] = set()
+    for sc in qdir.glob("*.azul.json"):
+        try:
+            meta = _json.loads(sc.read_text(encoding="utf-8"))
+            indexed.add(str(Path(meta.get("quarantined_path", ""))))
+        except Exception:
+            result["problems"].append(str(sc))
+
+    def _matches(p, expected_sha):
+        try:
+            return p.is_file() and hash_file(p)["sha256"] == expected_sha
+        except Exception:
+            return False
+
+    for pending in sorted(qdir.glob(".pending-*.json")):
+        try:
+            rec = _json.loads(pending.read_text(encoding="utf-8"))
+        except Exception:
+            result["problems"].append(str(pending))
+            continue
+        orig = Path(rec.get("original_path", ""))
+        dest = Path(rec.get("quarantined_path", ""))
+        exp = rec.get("sha256", "")
+        try:
+            if dest.is_file() and _matches(dest, exp):
+                if orig.is_file() and orig != dest and _matches(orig, exp):
+                    orig.unlink()  # copy completed; the delete-original step was pending
+                meta = {k: v for k, v in rec.items() if k != "state"}
+                _write_json_atomic(_sidecar_path_for(dest), meta)
+                pending.unlink(missing_ok=True)
+                indexed.add(str(dest))
+                result["finalized"] += 1
+                _log(f"[quarantine] recovery: finalized {dest.name} from pending record")
+            elif dest.is_file() and orig.is_file() and _matches(orig, exp):
+                dest.unlink(missing_ok=True)  # partial/corrupt copy; original intact
+                pending.unlink(missing_ok=True)
+                result["discarded"] += 1
+                _log(f"[quarantine] recovery: discarded partial move of {orig.name}")
+            elif orig.is_file():
+                pending.unlink(missing_ok=True)  # move never happened
+                result["discarded"] += 1
+            elif dest.is_file():
+                result["problems"].append(str(dest))  # hash mismatch, no intact original — leave for manual recovery
+            else:
+                pending.unlink(missing_ok=True)
+                result["discarded"] += 1
+        except Exception as e:
+            result["problems"].append(f"{pending}: {e}")
+
+    for f in sorted(qdir.iterdir()):
+        if not f.is_file() or f.name.startswith(".pending-") \
+                or f.name.endswith(".azul.json") or f.name.endswith(".tmp"):
+            continue
+        if str(f) not in indexed:
+            result["unindexed"].append(str(f))
+    return result
+
+
 def list_quarantine_entries(quarantine_dir) -> list:
-    """List quarantined files from their .azul.json sidecars (newest last)."""
+    """List quarantined files from their .azul.json sidecars (newest last),
+    reconciling interrupted operations first. Files with no record are
+    listed as unindexed (recovery required) instead of being invisible."""
     import json as _json
     qdir = Path(quarantine_dir)
     entries = []
     if not qdir.is_dir():
         return entries
+    try:
+        rec = reconcile_quarantine(qdir)
+    except Exception:
+        rec = {"unindexed": []}
+    indexed_paths = set()
     for sidecar in sorted(qdir.glob("*.azul.json")):
         try:
             meta = _json.loads(sidecar.read_text(encoding="utf-8"))
@@ -1061,7 +1176,21 @@ def list_quarantine_entries(quarantine_dir) -> list:
         meta["quarantined_path"] = meta.get("quarantined_path") or qpath
         meta["sidecar_path"] = str(sidecar)
         meta["exists"] = Path(meta["quarantined_path"]).is_file()
+        indexed_paths.add(str(Path(meta["quarantined_path"])))
         entries.append(meta)
+    for upath in rec.get("unindexed", []):
+        if upath in indexed_paths:
+            continue
+        try:
+            sha = hash_file(upath)["sha256"]
+        except Exception:
+            sha = ""
+        entries.append({
+            "original_path": "<unknown — recovery required>",
+            "quarantined_path": upath, "sidecar_path": "",
+            "sha256": sha, "md5": "", "sha1": "", "quarantined_at": "",
+            "exists": True, "unindexed": True,
+        })
     return entries
 
 
@@ -1070,41 +1199,61 @@ def list_quarantine_entries(quarantine_dir) -> list:
 # ---------------------------------------------------------------------------
 import shutil as _shutil
 
-def quarantine_file(path: str | Path, quarantine_dir: str | Path) -> dict:
-    """Move a file into quarantine with a JSON sidecar. Refuses if the file
-    changed since hashing (TOCTOU guard) by re-hashing before the move."""
+def quarantine_file(path: str | Path, quarantine_dir: str | Path, meta_extra: dict | None = None) -> dict:
+    """Move a file into quarantine with a durable pending record + JSON sidecar.
+
+    Protocol: hash -> write pending record (fsynced, atomic) -> move ->
+    verify hash at destination -> write sidecar (atomic) -> drop pending.
+    An interruption at any point leaves enough state for
+    reconcile_quarantine() to finalize or safely discard the operation —
+    the file is always either at its original path or accounted for in
+    quarantine. meta_extra (e.g. originating threat fields) is recorded in
+    the sidecar without overriding core identity fields.
+    """
     src = Path(path)
     if not src.is_file():
         raise FileNotFoundError(f"not a file: {src}")
     qdir = Path(quarantine_dir)
     qdir.mkdir(parents=True, exist_ok=True)
+    reconcile_quarantine(qdir)
     hashes_before = hash_file(src)
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    dest = qdir / f"{stamp}__{src.name}"
+    item_id = uuid.uuid4().hex
+    dest = qdir / f"{stamp}__{item_id[:8]}__{src.name}"
     n = 1
     while dest.exists():
-        dest = qdir / f"{stamp}-{n}__{src.name}"
+        dest = qdir / f"{stamp}-{n}__{item_id[:8]}__{src.name}"
         n += 1
-    _shutil.move(str(src), str(dest))
-    hashes_after = hash_file(dest)
-    if hashes_after != hashes_before:
-        raise RuntimeError("hash mismatch after quarantine move — investigate immediately")
-    sidecar = dest.with_suffix(dest.suffix + ".azul.json")
     meta = {
         "original_path": str(src),
         "quarantined_path": str(dest),
-        "sha256": hashes_after["sha256"],
-        "md5": hashes_after["md5"],
-        "sha1": hashes_after["sha1"],
+        "sha256": hashes_before["sha256"],
+        "md5": hashes_before["md5"],
+        "sha1": hashes_before["sha1"],
         "quarantined_at": utcnow_iso(),
+        "item_id": item_id,
     }
-    sidecar.write_text(__import__("json").dumps(meta, indent=2), encoding="utf-8")
+    if meta_extra:
+        for k, v in meta_extra.items():
+            meta.setdefault(k, v)
+    pending = qdir / f".pending-{item_id}.json"
+    _write_json_atomic(pending, {**meta, "state": "pending"})
+    _shutil.move(str(src), str(dest))
+    hashes_after = hash_file(dest)
+    if hashes_after != hashes_before:
+        raise RuntimeError("hash mismatch after quarantine move — pending record kept for recovery")
+    _write_json_atomic(_sidecar_path_for(dest), meta)
+    pending.unlink(missing_ok=True)
     return meta
 
 
 def restore_quarantined(quarantined_path: str | Path) -> str:
     q = Path(quarantined_path)
-    sidecar = q.with_suffix(q.suffix + ".azul.json")
+    sidecar = _sidecar_path_for(q)
+    if not sidecar.is_file():
+        raise RuntimeError(
+            f"no metadata sidecar for {q} — file requires recovery "
+            f"(see the quarantine list; reconcile has been attempted)")
     meta = __import__("json").loads(sidecar.read_text(encoding="utf-8"))
     original = Path(meta["original_path"])
     original.parent.mkdir(parents=True, exist_ok=True)
