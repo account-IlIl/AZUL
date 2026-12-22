@@ -95,8 +95,9 @@ def render_text(report: dict) -> str:
     _checked = s["files_scanned"] + s["files_cached"]
     _disc = s.get("files_discovered") or 0
     _status_seg = ""
+    _cov = f"{_checked} of {_disc} files checked" if _disc > _checked else f"{_checked} files checked"
     if _status != "complete":
-        _status_seg = f" · {_checked} of {_disc} files checked" if _disc else ""
+        _status_seg = f" · {_cov}"
     lines = [
         "=" * 72,
         f"AZUL v{report['version']} — scan report ({report['generated_at']})",
@@ -116,11 +117,11 @@ def render_text(report: dict) -> str:
         *([f"Feed sources             : {', '.join(f'{k}={v}' for k, v in report['feed']['by_source'].items())}"] if report['feed'].get('by_source') else []),
     ]
     if _status == "cancelled":
-        lines.append(f"\n🟠 Scan cancelled — results are incomplete ({_checked} of {_disc} files checked). Findings below cover only the checked portion.")
+        lines.append(f"\n🟠 Scan cancelled — results are incomplete ({_cov}). Findings below cover only the checked portion.")
     elif _status == "failed":
         lines.append("\n🔴 Scan failed — no reliable results. See errors below.")
     elif s["threat_count"] == 0 and _status == "partial":
-        lines.append(f"\n🟠 No threats matched in the checked portion — coverage incomplete (errors present, {_checked} of {_disc} files checked).")
+        lines.append(f"\n🟠 No threats matched in the checked portion — coverage incomplete (errors present, {_cov}).")
     elif s["threat_count"] == 0:
         lines.append("\n🔵 No threats matched the current abuse.ch feed.")
         if report["feed"].get("total_iocs", 0) == 0:
@@ -216,8 +217,9 @@ def render_html(report: dict) -> str:
         verdict = "🟠 PARTIAL SCAN — NO MATCHES IN CHECKED PORTION"
     else:
         verdict = "🟠 FEED EMPTY — INCONCLUSIVE" if feed.get("total_iocs", 0) == 0 else "🔵 NO MATCHES IN CURRENT FEED"
+    _cov_html = (f"{_checked} of {_disc} files checked" if _disc > _checked else f"{_checked} files checked")
     _status_html = (f" &middot; Status: {e(_status.upper())}" +
-                    (f" &middot; {_checked} of {_disc} files checked" if _disc and _status != "complete" else ""))
+                    (f" &middot; {_cov_html}" if _status != "complete" else ""))
 
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">

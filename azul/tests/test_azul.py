@@ -1038,10 +1038,11 @@ class TestScanStatus(unittest.TestCase):
                                      progress_cb=cancel_after_first)
             self.assertEqual(res.status, "cancelled")
             self.assertEqual(res.files_scanned + res.files_cached, 1)
-            self.assertEqual(res.files_discovered, 3)
+            # streaming discovery stops at cancellation: only 1 candidate was yielded
+            self.assertEqual(res.files_discovered, 1)
             txt = render_text(build_report(res, store.stats()))
             self.assertIn("CANCELLED", txt)
-            self.assertIn("1 of 3", txt)
+            self.assertIn("1 files checked", txt)
             self.assertNotIn("No threats matched the current abuse.ch feed", txt)
             html = render_html(build_report(res, store.stats()))
             self.assertIn("SCAN CANCELLED", html)

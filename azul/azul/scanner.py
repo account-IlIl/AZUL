@@ -18,7 +18,7 @@ import sys
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
 from . import engines
@@ -604,15 +604,16 @@ class Scanner:
             if yara_rules is None and self._yara_errors:
                 result.errors.append("YARA unavailable: " + "; ".join(self._yara_errors[:2]))
 
-        all_files = list(iter_files(roots, max_size=max_file_size, extensions=ext_set, cancel=self.cancel))
-        # AZUL never flags itself: skip its own package/install/data dirs
-        files = []
-        for fp in all_files:
-            if self.is_self_path(fp):
-                result.files_skipped += 1
-            else:
-                files.append(fp)
-        result.files_discovered = len(files)
+        def _candidate_files():
+            # Streamed discovery (bounded memory): self-excluded paths are
+            # counted and never submitted for checking.
+            for fp in iter_files(roots, max_size=max_file_size, extensions=ext_set, cancel=self.cancel):
+                if self.is_self_path(fp):
+                    result.files_skipped += 1
+                    continue
+                yield fp
+
+        discovered = 0
         unsigned_candidates: list = []
         deep_candidates: list = []
         home_str = str(Path.home())
@@ -672,28 +673,55 @@ class Scanner:
             return True
 
         workers = max(1, int(workers or 1))
-        if workers > 1 and len(files) > 1:
+        candidates = _candidate_files()
+        if workers > 1:
+            # Bounded in-flight window: stop submitting when cancelled,
+            # cancel queued jobs, absorb anything already finished.
+            max_inflight = max(4, workers * 4)
             with ThreadPoolExecutor(max_workers=workers) as ex:
-                futures = {ex.submit(process_one, fp): fp for fp in files}
-                for fut in as_completed(futures):
+                futures: dict = {}
+                exhausted = False
+                while not exhausted or futures:
+                    while not exhausted and len(futures) < max_inflight and not self.cancel.is_set():
+                        try:
+                            fp = next(candidates)
+                        except StopIteration:
+                            exhausted = True
+                            break
+                        discovered += 1
+                        futures[ex.submit(process_one, fp)] = fp
+                    if not futures:
+                        break
+                    done, _pending = wait(futures, return_when=FIRST_COMPLETED, timeout=0.25)
+                    for fut in done:
+                        fp0 = futures.pop(fut)
+                        try:
+                            outcome = fut.result()
+                        except Exception as e:
+                            result.files_errored += 1
+                            result.errors.append(f"{fp0}: {e}")
+                            continue
+                        if not absorb(outcome):
+                            exhausted = True
                     if self.cancel.is_set():
-                        result.errors.append("scan cancelled by user")
-                        break
-                    try:
-                        outcome = fut.result()
-                    except Exception as e:
-                        result.files_errored += 1
-                        result.errors.append(f"{futures[fut]}: {e}")
-                        continue
-                    if not absorb(outcome):
-                        break
+                        for fut in list(futures):
+                            if fut.done() and not fut.cancelled():
+                                try:
+                                    absorb(fut.result())
+                                except Exception:
+                                    pass
+                            fut.cancel()
+                        futures.clear()
+                        exhausted = True
         else:
-            for fp in files:
+            for fp in candidates:
                 if self.cancel.is_set():
                     result.errors.append("scan cancelled by user")
                     break
+                discovered += 1
                 if not absorb(process_one(fp)):
                     break
+        result.files_discovered = discovered
 
         if heuristics_on and unsigned_candidates and not self.cancel.is_set():
             capped = unsigned_candidates[:500]
