@@ -78,6 +78,10 @@ class AzulApp:
         self.monitor: Monitor | None = None
         self._threats: list[Threat] = []
         self._busy = False
+        self._last_scan_result = None
+        self._last_scan_feed = None
+        self._monitor_threats: list = []
+        self._monitor_roots: list = []
         self._really_quit = False
         self._tray_icon = None
         self._tray_thread: threading.Thread | None = None
@@ -622,6 +626,12 @@ class AzulApp:
         yara_on = self.opt_yara.get() and engines.YARA_AVAILABLE
         clam_on = self.opt_clamav.get() and engines.clamav_binary() is not None
         deep_on = self.opt_deep.get()
+        scan_settings = {
+            "update_feed": update_feed, "processes": scan_proc, "network": scan_net,
+            "content_scan": content, "persistence": persist, "heuristics": heur,
+            "yara": bool(yara_on), "clamav": bool(clam_on), "deep_online": bool(deep_on),
+            "workers": 4,
+        }
 
         def work():
             try:
@@ -635,6 +645,7 @@ class AzulApp:
                     paths, scan_processes_flag=scan_proc, scan_network_flag=scan_net,
                     content_scan=content, persistence_flag=persist, heuristics_flag=heur,
                     yara_flag=yara_on, clamav_flag=clam_on, deep_flag=deep_on, workers=4)
+                result.scan_settings = dict(scan_settings)
                 self.q.put(("scan_done", result))
             except Exception as e:
                 self.q.put(("error", f"Scan failed: {e}"))
@@ -663,6 +674,7 @@ class AzulApp:
             refresh_feed(self._client(), self.store,
                          progress_cb=lambda m: self.q.put(("log", f"[feed] {m}")))
 
+        self._monitor_roots = list(paths)
         self.monitor = Monitor(
             paths, self.store, self.scanner,
             poll_interval=10, process_interval=120, feed_interval=3600,
@@ -678,12 +690,29 @@ class AzulApp:
         self._log(f"[monitor] watching {', '.join(paths)} (poll 10s, feed 1h)")
 
     def _on_export(self):
-        if not self._threats and not messagebox.askyesno(
+        from .models import ScanResult
+        snapshot = getattr(self, "_last_scan_result", None)
+        if snapshot is not None:
+            # faithful export of the completed scan as it ran (roots, counts,
+            # timestamps, errors, findings, feed snapshot) — form changes
+            # after the scan must not rewrite history
+            res = snapshot
+            feed = getattr(snapshot, "feed_stats", None) or getattr(self, "_last_scan_feed", None) \
+                or self.store.stats()
+        elif getattr(self, "_monitor_threats", None):
+            # monitor alerts have their own export when no scan snapshot exists
+            res = ScanResult(roots=list(getattr(self, "_monitor_roots", []) or self._paths()),
+                             threats=list(self._monitor_threats))
+            res.errors.append("Monitor alerts export — not a completed scan (no file coverage).")
+            res.status = "partial"
+            feed = self.store.stats()
+        elif not getattr(self, "_threats", None) and not messagebox.askyesno(
                 "AZUL", "No threats/scan loaded yet. Export an (empty) summary report anyway?"):
             return
-        from .models import ScanResult
-        res = ScanResult(roots=self._paths(), threats=list(self._threats))
-        report = build_report(res, self.store.stats())
+        else:
+            res = ScanResult(roots=self._paths(), threats=list(self._threats))
+            feed = self.store.stats()
+        report = build_report(res, feed)
         out_dir = self.data_dir / "reports"
         stamp = time.strftime("%Y%m%d-%H%M%S")
         try:
@@ -935,6 +964,10 @@ class AzulApp:
                 if kind == "log":
                     self._log(str(payload))
                 elif kind == "threat":
+                    try:
+                        self._monitor_threats.append(payload)
+                    except AttributeError:
+                        self._monitor_threats = [payload]
                     self._add_threat_row(payload)
                     self._log(f"!!! [{severity_label(payload.severity, heuristic=(payload.source == 'heuristic'))}] {payload.title}: {payload.indicator}")
                     self._maybe_notify(payload)
@@ -985,6 +1018,14 @@ class AzulApp:
                     mode, main_path, cli_path = payload
                     self._apply_update(mode, main_path, cli_path)
                 elif kind == "scan_done":
+                    # snapshot: export/history use THIS result + feed state at
+                    # completion time, never the (possibly since-changed) form
+                    try:
+                        payload.feed_stats = self.store.stats()
+                    except Exception:
+                        pass
+                    self._last_scan_result = payload
+                    self._last_scan_feed = getattr(payload, "feed_stats", None)
                     for t in payload.threats:
                         self._add_threat_row(t)
                     self._set_busy(False)

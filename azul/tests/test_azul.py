@@ -958,6 +958,41 @@ class TestReportsDir(unittest.TestCase):
             tmp.cleanup()
 
 
+class TestExportSnapshot(unittest.TestCase):
+    def test_export_preserves_scan_snapshot(self):
+        try:
+            root, app, tmp = TestGuiBackground._make_app(self)
+        except Exception as e:
+            self.skipTest(f"no Tk display available: {e}")
+        try:
+            from unittest.mock import patch as _patch
+            scan_dir = Path(tmp.name) / "scan"
+            scan_dir.mkdir(exist_ok=True)
+            for i in range(3):
+                (scan_dir / f"n{i}.txt").write_text("plain text")
+            res = app.scanner.scan_paths([scan_dir], scan_processes_flag=False,
+                                         scan_network_flag=False, use_cache=False)
+            self.assertEqual(res.files_scanned, 3)
+            # simulate scan_done snapshot capture, then change the form paths
+            res.feed_stats = app.store.stats()
+            app._last_scan_result = res
+            app._last_scan_feed = res.feed_stats
+            app._threats = []
+            app.paths_list.delete(0, "end")
+            app.paths_list.insert("end", r"C:\changed\elsewhere")
+            with _patch("azul.ui.messagebox.askyesno", return_value=True), \
+                    _patch("azul.ui.messagebox.showinfo"):
+                app._on_export()
+            data = json.loads(next((app.data_dir / "reports").glob("*.json")).read_text(encoding="utf-8"))
+            self.assertEqual(data["scan"]["files_scanned"], 3)
+            self.assertEqual(data["scan"]["started_at"], res.started_at)
+            self.assertEqual(data["scan"]["roots"], res.roots)
+            self.assertEqual(data["scan"]["threat_count"], 0)
+        finally:
+            app._final_close()
+            tmp.cleanup()
+
+
 class TestGuiTheme(unittest.TestCase):
     def test_dark_by_default_and_toggle(self):
         try:

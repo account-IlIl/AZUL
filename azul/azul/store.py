@@ -71,7 +71,8 @@ CREATE TABLE IF NOT EXISTS scan_history (
     threats_high INTEGER DEFAULT 0,
     threats_medium INTEGER DEFAULT 0,
     threats_low INTEGER DEFAULT 0,
-    duration_seconds REAL DEFAULT 0
+    duration_seconds REAL DEFAULT 0,
+    status TEXT DEFAULT 'complete'
 );
 
 CREATE TABLE IF NOT EXISTS detections (
@@ -87,7 +88,8 @@ CREATE TABLE IF NOT EXISTS detections (
     path TEXT,
     pid INTEGER,
     remote TEXT,
-    source TEXT DEFAULT ''
+    source TEXT DEFAULT '',
+    origin TEXT DEFAULT 'scan'
 );
 CREATE INDEX IF NOT EXISTS idx_detections_detected ON detections(detected_at);
 CREATE INDEX IF NOT EXISTS idx_detections_severity ON detections(severity);
@@ -129,6 +131,21 @@ class IOCStore:
         self._conn.execute("PRAGMA synchronous=NORMAL")
         with self._lock:
             self._conn.executescript(SCHEMA)
+            # migrations for DBs created before status/origin columns existed
+            try:
+                cols = {r[1] for r in self._conn.execute("PRAGMA table_info(scan_history)")}
+                if "status" not in cols:
+                    self._conn.execute(
+                        "ALTER TABLE scan_history ADD COLUMN status TEXT DEFAULT 'complete'")
+            except Exception:
+                pass
+            try:
+                cols = {r[1] for r in self._conn.execute("PRAGMA table_info(detections)")}
+                if "origin" not in cols:
+                    self._conn.execute(
+                        "ALTER TABLE detections ADD COLUMN origin TEXT DEFAULT 'scan'")
+            except Exception:
+                pass
             self._conn.commit()
 
     def close(self):
@@ -297,22 +314,23 @@ class IOCStore:
             cur = self._conn.execute(
                 """INSERT INTO scan_history(started_at,finished_at,source,roots,files_scanned,
                        processes_scanned,connections_scanned,persistence_entries_scanned,
-                       threats_total,threats_high,threats_medium,threats_low,duration_seconds)
-                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       threats_total,threats_high,threats_medium,threats_low,duration_seconds,status)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (result.started_at, result.finished_at, source,
                  json.dumps(list(result.roots)), result.files_scanned + result.files_cached,
                  result.processes_scanned, result.connections_scanned,
                  getattr(result, "persistence_entries_scanned", 0),
                  len(result.threats), by.get("high", 0), by.get("medium", 0), by.get("low", 0),
-                 round(float(result.duration_seconds or 0), 2)),
+                 round(float(result.duration_seconds or 0), 2),
+                 getattr(result, "status", "complete") or "complete"),
             )
             scan_id = cur.lastrowid
             self._conn.executemany(
                 """INSERT INTO detections(scan_id,detected_at,kind,severity,score,malware,
-                       threat_type,indicator,path,pid,remote,source)
-                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       threat_type,indicator,path,pid,remote,source,origin)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 [(scan_id, t.detected_at, t.kind, t.severity, t.score, t.malware,
-                  t.threat_type, t.indicator, t.path, t.pid, t.remote, t.source)
+                  t.threat_type, t.indicator, t.path, t.pid, t.remote, t.source, "scan")
                  for t in result.threats],
             )
             self._conn.commit()
@@ -341,14 +359,21 @@ class IOCStore:
                     pass
             self._conn.execute(
                 """INSERT INTO detections(scan_id,detected_at,kind,severity,score,malware,
-                       threat_type,indicator,path,pid,remote,source)
-                   VALUES(NULL,?,?,?,?,?,?,?,?,?,?,?)""",
+                       threat_type,indicator,path,pid,remote,source,origin)
+                   VALUES(NULL,?,?,?,?,?,?,?,?,?,?,?,'monitor')""",
                 (threat.detected_at, threat.kind, threat.severity, threat.score,
                  threat.malware, threat.threat_type, threat.indicator, threat.path,
                  threat.pid, threat.remote, threat.source),
             )
             self._conn.commit()
         return True
+
+    def monitor_detections(self, limit: int = 500) -> list:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM detections WHERE origin='monitor' ORDER BY id DESC LIMIT ?",
+                (int(limit),)).fetchall()
+        return [dict(r) for r in rows]
 
     def list_scans(self, limit: int = 50) -> list:
         with self._lock:
