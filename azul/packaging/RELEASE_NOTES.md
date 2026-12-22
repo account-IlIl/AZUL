@@ -1,9 +1,20 @@
 <!-- Release notes source of truth (used by .github/workflows/release.yml).
      Update the version heading + version-history line for each release. -->
 
-# AZUL v1.3.9
+# AZUL v1.4.0
 
-AZUL is a Windows malware scanner powered by live [abuse.ch](https://hunting.abuse.ch/api/) threat intelligence (ThreatFox, MalwareBazaar, URLhaus, plus the Hunting false-positive list). This is the current cumulative build and the only published release; older builds are archived as pre-releases.
+AZUL is a Windows malware scanner powered by live [abuse.ch](https://hunting.abuse.ch/api/) threat intelligence (ThreatFox, MalwareBazaar, URLhaus, plus the Hunting false-positive list). This is the current cumulative build; older builds are kept on the Releases page as archived pre-releases.
+
+## What's new in v1.4.0
+
+- **Exports keep the scan you actually ran** — changing the path boxes after a scan no longer rewrites your report; counts, timestamps and findings export exactly as scanned. Cancelled and partial scans now say so (in the GUI, reports, history and CLI exit codes) instead of looking clean.
+- **Quarantine survives a crash mid-move** — interrupted moves are recovered on startup instead of losing track of the file, and anything without a metadata record shows up as RECOVERY rather than vanishing. The GUI re-checks the file's hash against the scan before moving it.
+- **Separate views** — Scan, Monitor, Quarantine, History and Settings are now their own tabs, and every finding has a short *Why flagged* line that keeps confirmed IoC matches separate from heuristic leads.
+- **Changes since last scan** — History (and `azul history --changes`) splits findings into new, recurring, resolved and unchecked; nothing outside the new scan's scope is ever marked resolved.
+- **Redacted support reports** — preview a shareable report (shortened paths, truncated hashes, no PIDs) before writing it; the full local report stays separate and complete.
+- **Local-only preset** — one click (or `azul scan --local-only`) turns off feed updates and deep online checks, so scans use only the local database.
+- **Safer saved keys** — a remembered Auth-Key is DPAPI-protected on Windows, removable with the GUI Forget button or `azul feed --forget-key`.
+- Deep online checks now preview and log exactly which files are selected and which identifiers (SHA-256, plus imphash/TLSH when unknown) get sent — file contents are never uploaded.
 
 ## Features
 
@@ -14,13 +25,14 @@ AZUL is a Windows malware scanner powered by live [abuse.ch](https://hunting.abu
 - **Heuristics** — unsigned-executable checks (Authenticode, with system-binary masquerade escalation) and text-content IoC extraction from scripts/documents
 - **Secondary engines** — YARA (bundled starter ruleset, extensible) and ClamAV when `clamscan` is available
 - **Online deep-check** — exact-hash reverification (MalwareBazaar/ThreatFox/URLhaus) plus fuzzy variants by imphash/TLSH for unknown files; results cached 30 days
-- **Severity** — transparent 0–100 score → low/medium/high with impact and remediation steps per detection; 🔴🟡🟢 for IoC-confirmed matches, 🟠 for heuristic-only detections, 🔵 for clean status
+- **Severity** — transparent 0–100 score → low/medium/high with impact, remediation steps and a short *Why flagged* explanation per detection; 🔴🟡🟢 for IoC-confirmed matches, 🟠 for heuristic-only detections, 🔵 for clean status
 - **False-positive suppression** — abuse.ch consolidated FP list downgrades matches with an explanatory note (never silently hidden)
 - **Self-exclusion** — AZUL never flags its own files, processes, or autostart entries
 
 ### Interface & background running
 
 - **Dark mode by default** (light toggle), new shield branding throughout (GUI, tray, exe, installer, shortcuts)
+- **Separate views** — Scan, Monitor, Quarantine, History and Settings tabs (credentials live in Settings); monitor alerts export separately from scan reports
 - **Close-to-tray background mode** — closing the window keeps monitoring running; tray menu: Open / Toggle monitoring / Scan now / Quit
 - **Start with Windows** — optional logon autostart, optionally minimized straight to the tray; single-instance enforcement (relaunching brings the existing window forward)
 - **Desktop notifications** — high severity always; medium/low when the GUI is unfocused or hidden
@@ -30,10 +42,10 @@ AZUL is a Windows malware scanner powered by live [abuse.ch](https://hunting.abu
 
 ### Response & history
 
-- **Quarantine** — hash-verified, reversible, never automatic; GUI manager (restore/purge), CLI `--list`/`--restore`
+- **Quarantine** — hash-verified, reversible, never automatic, and crash-recoverable (interrupted moves are reconciled on startup; unindexed files show as RECOVERY); Quarantine tab for restore/purge, CLI `--list`/`--restore`
 - **Kill malicious process** — explicit, identity-checked termination from the GUI
-- **Scan history & alerts** — persisted locally (GUI History tab, `azul history [--clear]`), including monitor alerts
-- **Reports** — HTML, JSON, and text reports with trend-based security suggestions, exported to `~/.azul/reports` by default
+- **Scan history & alerts** — persisted locally (GUI History tab, `azul history [--clear|--changes]`), including monitor alerts and changes-since-last-scan (new / recurring / resolved / unchecked)
+- **Reports** — HTML, JSON, and text reports with trend-based security suggestions, exported to `~/.azul/reports` by default; scan status (complete/partial/cancelled/failed) is carried into every export, and redacted support reports (`--redacted-support`) can be previewed before sharing
 - **Clear controls** — clear the threat list, activity log, and recorded history from the GUI or CLI
 
 ## Installation
@@ -53,8 +65,8 @@ Notes:
 
 ## Commands
 
-- `azul scan [paths…]` — feed update (unless `--offline`), all checks, reports + history; `--deep-online`, `--clamav`, `--content-scan`, `--json`, `--fail-on-threat` available
-- `azul feed` — refresh the local threat-intel DB (`--stats`, `--import-json` for air-gapped use)
+- `azul scan [paths…]` — feed update (unless `--offline`), all checks, reports + history; `--deep-online`, `--clamav`, `--content-scan`, `--json`, `--fail-on-threat`, `--local-only`, `--redacted-support` available
+- `azul feed` — refresh the local threat-intel DB (`--stats`, `--import-json` for air-gapped use, `--forget-key` to delete a saved Auth-Key)
 - `azul monitor [paths…]` — continuous real-time monitoring with desktop notifications
 - `azul deep-check <files…>` — online exact + fuzzy-variant check
 - `azul lookup <hash|ip|domain|url> [--online]` — indicator lookup
@@ -64,7 +76,7 @@ Notes:
 - `azul daemon start|stop|status` — detached background monitor (PID file + log)
 - `azul service install|start|stop|remove|status` — Windows service mode (SCM, elevated prompt)
 - `azul quarantine <file> [--restore|--list]` — quarantine management
-- `azul history [--clear|--json]` — recorded scans and detections
+- `azul history [--clear|--json|--changes]` — recorded scans and detections, plus changes since the last equivalent scan
 - `azul gui` — desktop interface (`--background` starts minimized to tray)
 
 ## Scope & known limitations
@@ -77,6 +89,7 @@ Notes:
 
 ## Version history (condensed)
 
+- **v1.4.0** — separate views, honest scan status, recoverable quarantine, changes since last scan, redacted support reports, local-only preset, DPAPI-protected saved keys
 - **v1.3.9** — always-visible Discord footer button (ox0n.cloud)
 - **v1.3.8** — column layout defaults from reported widths + persisted column positions
 - **v1.3.7** — reports export to `~/.azul/reports` by default; export failures surfaced
@@ -91,3 +104,5 @@ Notes:
 - **v1.2.0** — GitHub auto-update (check on launch, checksum-verified download, silent install or portable self-replace); `azul update` CLI
 
 **Full commit history:** https://github.com/account-IlIl/AZUL/commits/main/
+
+Made by ox0n · Discord support: https://ox0n.cloud/
