@@ -181,6 +181,10 @@ def _do_scan(args, paths) -> int:
         written.append(p)
     for p in written:
         print(f"Report written: {p}")
+    if getattr(result, "status", "complete") == "cancelled":
+        return 130
+    if getattr(result, "status", "complete") == "failed":
+        return 1
     if args.fail_on_threat and result.threats:
         return 2
     return 0
@@ -419,7 +423,8 @@ def cmd_history(args) -> int:
         print(f"  #{s['id']} [{s['finished_at'] or s['started_at']}] {s['source']} "
               f"files={s['files_scanned']} proc={s['processes_scanned']} "
               f"threats={s['threats_total']} (H{s['threats_high']}/M{s['threats_medium']}/L{s['threats_low']}) "
-              f"{s['duration_seconds']}s roots={', '.join(json.loads(s['roots'] or '[]'))}")
+              f"{s['duration_seconds']}s status={(s.get('status') or 'complete').upper()} "
+              f"roots={', '.join(json.loads(s['roots'] or '[]'))}")
     print("\nRecent detections:")
     for d in store.recent_detections(args.limit):
         print(f"  [{d['detected_at']}] [{severity_label(d['severity'] or 'low', heuristic=(d.get('source') == 'heuristic'))}] {d['kind']} "

@@ -431,10 +431,10 @@ class AzulApp:
         self.hist_stats_var = tk.StringVar(value="")
         ttk.Label(tab_hist, textvariable=self.hist_stats_var, style="Muted.TLabel").pack(anchor="w")
         ttk.Label(tab_hist, text="Recent scans").pack(anchor="w", pady=(8, 2))
-        scan_cols = ("when", "source", "files", "processes", "threats", "duration")
+        scan_cols = ("when", "source", "files", "processes", "threats", "status", "duration")
         self.scan_tree = ttk.Treeview(tab_hist, columns=scan_cols, show="headings", height=5)
         for col, w in (("when", 165), ("source", 105), ("files", 65), ("processes", 95),
-                       ("threats", 160), ("duration", 90)):
+                       ("threats", 140), ("status", 95), ("duration", 90)):
             self.scan_tree.heading(col, text=col.capitalize())
             self.scan_tree.column(col, width=w, stretch=(col == "duration"))
         self._apply_saved_widths("scans", self.scan_tree, scan_cols)
@@ -792,6 +792,7 @@ class AzulApp:
                 (s.get("finished_at") or s.get("started_at") or "")[:19],
                 s.get("source") or "", s.get("files_scanned"), s.get("processes_scanned"),
                 f"{s.get('threats_total', 0)} (H{s.get('threats_high', 0)}/M{s.get('threats_medium', 0)}/L{s.get('threats_low', 0)})",
+                (s.get("status") or "complete").upper(),
                 f"{s.get('duration_seconds', 0)}s"))
         self.det_tree.delete(*self.det_tree.get_children())
         for d in dets:
@@ -1035,11 +1036,21 @@ class AzulApp:
                     except Exception as e:
                         self._log(f"history record failed: {e}")
                     self._refresh_history()
-                    self._log(f"Scan complete: {payload.files_scanned + payload.files_cached} files, "
-                              f"{payload.processes_scanned} processes, {len(payload.threats)} threat(s) "
-                              f"({payload.threats_by_severity()}) in {payload.duration_seconds:.1f}s")
-                    if not payload.threats:
-                        self._log("🔵 No matches against the current feed. (Clean ≠ guaranteed safe — see report caveats.)")
+                    _st = getattr(payload, "status", "complete") or "complete"
+                    _checked = payload.files_scanned + payload.files_cached
+                    _disc = getattr(payload, "files_discovered", 0) or _checked
+                    if _st == "cancelled":
+                        self._log(f"Cancelled · {_checked} of {_disc} files checked — findings shown are partial.")
+                    elif _st == "failed":
+                        self._log("Scan failed — see errors in the report.")
+                    elif _st == "partial":
+                        self._log(f"Scan finished with incomplete coverage ({_checked} of {_disc} files checked, errors present) — see report.")
+                    else:
+                        self._log(f"Scan complete: {_checked} files, "
+                                  f"{payload.processes_scanned} processes, {len(payload.threats)} threat(s) "
+                                  f"({payload.threats_by_severity()}) in {payload.duration_seconds:.1f}s")
+                        if not payload.threats:
+                            self._log("🔵 No matches against the current feed. (Clean ≠ guaranteed safe — see report caveats.)")
                 elif kind == "feed_done":
                     self._set_busy(False)
                     self._refresh_stats()

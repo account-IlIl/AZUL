@@ -993,6 +993,55 @@ class TestExportSnapshot(unittest.TestCase):
             tmp.cleanup()
 
 
+class TestScanStatus(unittest.TestCase):
+    def test_cancelled_status_and_report(self):
+        from azul.report import build_report, render_html, render_text
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            base = Path(d)
+            scan_dir = base / "s"; scan_dir.mkdir()
+            for i in range(3):
+                (scan_dir / f"n{i}.txt").write_text("plain text")
+            store = IOCStore(base / "c.db")
+            scanner = Scanner(store)
+
+            def cancel_after_first(path, result):
+                scanner.cancel.set()
+
+            res = scanner.scan_paths([scan_dir], scan_processes_flag=False,
+                                     scan_network_flag=False, use_cache=False, workers=1,
+                                     progress_cb=cancel_after_first)
+            self.assertEqual(res.status, "cancelled")
+            self.assertEqual(res.files_scanned + res.files_cached, 1)
+            self.assertEqual(res.files_discovered, 3)
+            txt = render_text(build_report(res, store.stats()))
+            self.assertIn("CANCELLED", txt)
+            self.assertIn("1 of 3", txt)
+            self.assertNotIn("No threats matched the current abuse.ch feed", txt)
+            html = render_html(build_report(res, store.stats()))
+            self.assertIn("SCAN CANCELLED", html)
+            store.close()
+
+    def test_partial_and_failed_status(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            base = Path(d)
+            scan_dir = base / "s"; scan_dir.mkdir()
+            (scan_dir / "a.txt").write_text("x")
+            store = IOCStore(base / "p.db")
+            scanner = Scanner(store)
+            scanner.scan_persistence = Mock(side_effect=RuntimeError("boom"))
+            res = scanner.scan_paths([scan_dir], scan_processes_flag=False,
+                                     scan_network_flag=False, persistence_flag=True,
+                                     use_cache=False)
+            self.assertEqual(res.status, "partial")
+            scanner2 = Scanner(store)
+            scanner2._scan_paths_inner = Mock(side_effect=RuntimeError("kaput"))
+            res2 = scanner2.scan_paths([scan_dir])
+            self.assertEqual(res2.status, "failed")
+            self.assertTrue(any("kaput" in e for e in res2.errors))
+            store.close()
+
+
 class TestGuiTheme(unittest.TestCase):
     def test_dark_by_default_and_toggle(self):
         try:

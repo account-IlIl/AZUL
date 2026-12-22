@@ -566,7 +566,19 @@ class Scanner:
                     threats.append(th)
         return threats, len(entries)
 
-    def scan_paths(self, roots, *, scan_processes_flag: bool = True, scan_network_flag: bool = True,
+    def scan_paths(self, roots, **kwargs) -> ScanResult:
+        """Public entry: unexpected failures become status='failed' results
+        (with findings preserved) instead of escaping to callers."""
+        try:
+            return self._scan_paths_inner(roots, **kwargs)
+        except Exception as e:
+            result = ScanResult(started_at=utcnow_iso(),
+                                roots=[str(r) for r in roots], status="failed")
+            result.errors.append(f"scan failed: {e}")
+            result.finished_at = utcnow_iso()
+            return result
+
+    def _scan_paths_inner(self, roots, *, scan_processes_flag: bool = True, scan_network_flag: bool = True,
                    content_scan: bool = False, content_max_bytes: int = 1024 * 1024,
                    max_file_size: int | None = 512 * 1024 * 1024,
                    extensions: set | None = None, progress_cb=None, use_cache: bool = True,
@@ -581,6 +593,7 @@ class Scanner:
         deep_on = self.deep_enabled if deep_flag is None else deep_flag
         result = ScanResult(started_at=utcnow_iso(), roots=[str(r) for r in roots])
         t0 = time.time()
+        phase_error = False
         extensions_norm = {e.lower().lstrip(".") for e in extensions} if extensions else None
         ext_set = {"." + e for e in extensions_norm} if extensions_norm else None
 
@@ -598,6 +611,7 @@ class Scanner:
                 result.files_skipped += 1
             else:
                 files.append(fp)
+        result.files_discovered = len(files)
         unsigned_candidates: list = []
         deep_candidates: list = []
         home_str = str(Path.home())
@@ -688,12 +702,14 @@ class Scanner:
             try:
                 result.threats.extend(self._unsigned_threats_for(capped))
             except Exception as e:
+                phase_error = True
                 result.errors.append(f"unsigned-executable heuristic: {e}")
 
         if deep_on and deep_candidates and not self.cancel.is_set():
             try:
                 client = self._deep_client()
             except Exception as e:
+                phase_error = True
                 result.errors.append(f"deep online check unavailable: {e}")
                 client = None
             if client is not None:
@@ -708,6 +724,7 @@ class Scanner:
                     try:
                         result.threats.extend(self.deep_check_file(fp, hashes, client=client))
                     except Exception as e:
+                        phase_error = True
                         if len(result.errors) < 200:
                             result.errors.append(f"deep-check {fp}: {e}")
 
@@ -717,17 +734,20 @@ class Scanner:
                 result.persistence_entries_scanned = p_count
                 result.threats.extend(p_threats)
             except Exception as e:
+                phase_error = True
                 result.errors.append(f"persistence scan: {e}")
 
         if not self.cancel.is_set() and scan_processes_flag:
             try:
                 result.threats.extend(self.scan_processes(result))
             except Exception as e:
+                phase_error = True
                 result.errors.append(f"process scan: {e}")
         if not self.cancel.is_set() and scan_network_flag:
             try:
                 result.threats.extend(self.scan_network(result))
             except Exception as e:
+                phase_error = True
                 result.errors.append(f"network scan: {e}")
 
         if clamav_on and not self.cancel.is_set():
@@ -750,8 +770,13 @@ class Scanner:
                             malware=sig, confidence=90, path=hit_path))
                     result.clamav_files_flagged = len(seen_paths)
                 except Exception as e:
+                    phase_error = True
                     result.errors.append(f"clamav scan: {e}")
 
+        if self.cancel.is_set():
+            result.status = "cancelled"
+        elif phase_error or result.files_errored:
+            result.status = "partial"
         result.finished_at = utcnow_iso()
         result.duration_seconds = time.time() - t0
         # de-duplicate identical threats

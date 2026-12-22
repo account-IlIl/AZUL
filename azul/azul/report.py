@@ -15,6 +15,14 @@ def security_suggestions(result: ScanResult, feed_stats: dict, threats: list | N
     suggestions: list[str] = []
     by_sev = result.threats_by_severity()
 
+    _status = getattr(result, "status", "complete") or "complete"
+    if _status == "cancelled":
+        suggestions.append("This scan was cancelled before completion — findings cover only the files checked. Re-run the scan for full coverage.")
+    elif _status == "failed":
+        suggestions.append("This scan failed — treat its results as unreliable and re-run it.")
+    elif _status == "partial":
+        suggestions.append("Coverage was incomplete (some checks errored) — treat a clean result with caution and consider re-running.")
+
     total_iocs = feed_stats.get("total_iocs", 0)
     if total_iocs == 0:
         suggestions.append("Threat feed is EMPTY — this scan matched against nothing. Run `azul feed` with a valid Auth-Key before trusting a clean result.")
@@ -83,10 +91,17 @@ def render_text(report: dict) -> str:
     s = report["scan"]
     sev = s["threats_by_severity"]
     _skipped_seg = f", self-excluded: {s['files_skipped']}" if s.get("files_skipped") else ""
+    _status = s.get("status") or "complete"
+    _checked = s["files_scanned"] + s["files_cached"]
+    _disc = s.get("files_discovered") or 0
+    _status_seg = ""
+    if _status != "complete":
+        _status_seg = f" · {_checked} of {_disc} files checked" if _disc else ""
     lines = [
         "=" * 72,
         f"AZUL v{report['version']} — scan report ({report['generated_at']})",
         "=" * 72,
+        f"Status                   : {_status.upper()}{_status_seg}",
         f"Roots scanned            : {', '.join(s['roots']) or '(none)'}",
         f"Files scanned (hashed)   : {s['files_scanned']}   (from cache: {s['files_cached']}, errors: {s['files_errored']}{_skipped_seg})",
         f"Processes scanned        : {s['processes_scanned']}",
@@ -98,8 +113,15 @@ def render_text(report: dict) -> str:
         f"Duration                 : {s['duration_seconds']}s",
         f"Threats detected         : {s['threat_count']}  (high {sev.get('high',0)}, medium {sev.get('medium',0)}, low {sev.get('low',0)})",
         f"Feed indicators in DB    : {report['feed'].get('total_iocs','?')}  (last updated: {report['feed'].get('last_feed_at') or 'never'})",
+        *([f"Feed sources             : {', '.join(f'{k}={v}' for k, v in report['feed']['by_source'].items())}"] if report['feed'].get('by_source') else []),
     ]
-    if s["threat_count"] == 0:
+    if _status == "cancelled":
+        lines.append(f"\n🟠 Scan cancelled — results are incomplete ({_checked} of {_disc} files checked). Findings below cover only the checked portion.")
+    elif _status == "failed":
+        lines.append("\n🔴 Scan failed — no reliable results. See errors below.")
+    elif s["threat_count"] == 0 and _status == "partial":
+        lines.append(f"\n🟠 No threats matched in the checked portion — coverage incomplete (errors present, {_checked} of {_disc} files checked).")
+    elif s["threat_count"] == 0:
         lines.append("\n🔵 No threats matched the current abuse.ch feed.")
         if report["feed"].get("total_iocs", 0) == 0:
             lines.append("WARNING: feed is empty — treat this result as inconclusive.")
@@ -181,7 +203,21 @@ def render_html(report: dict) -> str:
         f"<li>{e(m['name'])} — {e(str(m['count']))} indicators</li>" for m in (feed.get("top_malware") or [])
     ) or "<li>n/a</li>"
     suggestions = "".join(f"<li>{e(x)}</li>" for x in report["security_suggestions"])
-    verdict = "🔴 THREATS DETECTED" if s["threat_count"] else ("🟠 FEED EMPTY — INCONCLUSIVE" if feed.get("total_iocs", 0) == 0 else "🔵 NO MATCHES IN CURRENT FEED")
+    _status = s.get("status") or "complete"
+    _checked = s["files_scanned"] + s["files_cached"]
+    _disc = s.get("files_discovered") or 0
+    if _status == "cancelled":
+        verdict = "🟠 SCAN CANCELLED — INCOMPLETE RESULTS"
+    elif _status == "failed":
+        verdict = "🔴 SCAN FAILED — NO RELIABLE RESULTS"
+    elif s["threat_count"]:
+        verdict = "🔴 THREATS DETECTED" + (" (PARTIAL COVERAGE)" if _status == "partial" else "")
+    elif _status == "partial":
+        verdict = "🟠 PARTIAL SCAN — NO MATCHES IN CHECKED PORTION"
+    else:
+        verdict = "🟠 FEED EMPTY — INCONCLUSIVE" if feed.get("total_iocs", 0) == 0 else "🔵 NO MATCHES IN CURRENT FEED"
+    _status_html = (f" &middot; Status: {e(_status.upper())}" +
+                    (f" &middot; {_checked} of {_disc} files checked" if _disc and _status != "complete" else ""))
 
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
@@ -211,8 +247,8 @@ def render_html(report: dict) -> str:
  <div class="card"><b>{e(str(s['processes_scanned']))}</b><span>processes</span></div>
  <div class="card"><b>{e(str(feed.get('total_iocs','?')))}</b><span>feed indicators</span></div>
 </div>
-<div class="verdict">Verdict: {e(verdict)} &middot; feed last updated: {e(str(feed.get('last_feed_at') or 'never'))} &middot; duration {e(str(s['duration_seconds']))}s</div>
-{''.join(rows) if rows else '<p>No threats matched the current feed.</p>'}
+<div class="verdict">Verdict: {e(verdict)}{_status_html} &middot; feed last updated: {e(str(feed.get('last_feed_at') or 'never'))} &middot; duration {e(str(s['duration_seconds']))}s</div>
+{''.join(rows) if rows else ('<p>Scan cancelled — results are incomplete.</p>' if _status == 'cancelled' else ('<p>Scan failed — no reliable results.</p>' if _status == 'failed' else ('<p>No threats matched in the checked portion — coverage incomplete.</p>' if _status == 'partial' else '<p>🔵 No threats matched the current feed.</p>')))}
 {('<h2>Scan errors / warnings</h2><ul>' + ''.join(f'<li>{e(x)}</li>' for x in s.get('errors_sample', [])) + '</ul>') if s.get('errors_sample') else ''}
 <h2>Security suggestions (trend-based)</h2><ul>{suggestions}</ul>
 <h2>Top malware families in feed</h2><ul>{top_mal}</ul>
