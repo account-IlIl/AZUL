@@ -25,6 +25,10 @@ jobs:
           else
             git clone --depth 1 https://github.com/${{ github.repository }}.git src
           fi
+          EXPECTED="${{ github.sha }}"
+          git -C src fetch --depth 1 origin "$EXPECTED"
+          git -C src checkout FETCH_HEAD
+          test "$(git -C src rev-parse HEAD)" = "$EXPECTED"
       - name: Install dependencies (with engines)
         working-directory: src/azul
         run: |
@@ -36,12 +40,23 @@ jobs:
       - name: Build AZUL.exe (PyInstaller one-file)
         working-directory: src/azul
         run: pyinstaller packaging/azul.spec --noconfirm
-      - name: Smoke-test the frozen exes (CLI mode)
+      - name: Smoke-test the frozen CLI exe (derived version)
         working-directory: src/azul
         shell: bash
         run: |
-          test "$(./dist/AZUL-CLI.exe --version)" = "AZUL 1.3.9"
-          ./dist/AZUL.exe --version || true
+          VER=$(sed -n 's/.*__version__ = "\(.*\)"/\1/p' azul/__init__.py)
+          PV=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)
+          test -n "$VER" && test "$PV" = "$VER"
+          test "$(./dist/AZUL-CLI.exe --version)" = "AZUL $VER"
+      - name: Smoke-test the frozen GUI exe (readiness)
+        working-directory: src/azul
+        shell: pwsh
+        run: |
+          $p = Start-Process ./dist/AZUL.exe -PassThru
+          Start-Sleep -Seconds 10
+          if ($p.HasExited) { throw "AZUL.exe exited early (code $($p.ExitCode))" }
+          Stop-Process -Id $p.Id -Force
+          "GUI readiness OK"
       - name: Build installer (Inno Setup)
         working-directory: src/azul
         shell: bash

@@ -19,9 +19,14 @@ jobs:
       # NOTE: this repository uses Git's SHA-256 object format, which
       # actions/checkout cannot fetch by SHA ("couldn't find remote ref").
       # A plain clone negotiates the object format with the server instead.
-      - name: Clone repository
+      - name: Clone repository (event revision, SHA-256 compatible)
         shell: bash
-        run: git clone --depth 1 https://github.com/${{ github.repository }}.git src
+        run: |
+          git clone --depth 1 https://github.com/${{ github.repository }}.git src
+          EXPECTED="${{ github.event.pull_request.head.sha || github.sha }}"
+          git -C src fetch --depth 1 origin "$EXPECTED"
+          git -C src checkout FETCH_HEAD
+          test "$(git -C src rev-parse HEAD)" = "$EXPECTED"
       - name: Install (with optional YARA engine)
         working-directory: src/azul
         run: |
