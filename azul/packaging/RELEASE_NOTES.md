@@ -1,9 +1,13 @@
 <!-- Release notes source of truth (used by .github/workflows/release.yml).
      Update the version heading + version-history line for each release. -->
 
-# AZUL v1.4.0
+# AZUL v1.4.1
 
 AZUL is a Windows malware scanner powered by live [abuse.ch](https://hunting.abuse.ch/api/) threat intelligence (ThreatFox, MalwareBazaar, URLhaus, plus the Hunting false-positive list). This is the current cumulative build; older builds are kept on the Releases page as archived pre-releases.
+
+## What's new in v1.4.1
+
+- **New chrome shield logo** — AZUL joins the ox0n chrome logo pack: the blue-glow chrome shield now fronts the GUI header, tray icon, exe/installer icons, shortcuts and README banner (same blue shield identity, sharper at every size).
 
 ## What's new in v1.4.0
 
@@ -89,6 +93,7 @@ Notes:
 
 ## Version history (condensed)
 
+- **v1.4.1** — new chrome shield logo across GUI, tray, exe/installer icons and README
 - **v1.4.0** — separate views, honest scan status, recoverable quarantine, changes since last scan, redacted support reports, local-only preset, DPAPI-protected saved keys
 - **v1.3.9** — always-visible Discord footer button (ox0n.cloud)
 - **v1.3.8** — column layout defaults from reported widths + persisted column positions

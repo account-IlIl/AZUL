@@ -1,6 +1,6 @@
 
 <p align="center">
-  <img width="540" height="540" alt="icon" src="https://github.com/user-attachments/assets/ae65305b-d6b9-44f1-8c5d-d6b09e4c1ec2">
+  <img width="540" height="540" alt="AZUL chrome shield logo" src="azul/docs/logo-black.png">
 </p>
 
 # AZUL — abuse.ch threat-intelligence malware scanner
@@ -84,7 +84,7 @@ console window); for terminal use, `AZUL-CLI.exe` is the console build
 python/pythonw pairing as CPython. The build is
 not code-signed, so SmartScreen may warn: *More info → Run anyway*.
 Your data/feeds live in `%USERPROFILE%\.azul` regardless of install method,
-and uninstalling leaves that folder intact. **v1.4.0 is the current
+and uninstalling leaves that folder intact. **v1.4.1 is the current
 release**; older builds are kept on the Releases page as archived
 pre-releases if you ever need one.
 

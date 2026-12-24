@@ -2,6 +2,10 @@
 
 Run:  python packaging/make_icon.py
 The .ico is committed so release builds don't need to regenerate it.
+Note: the shipped azul.ico (ox0n chrome logo pack, 2026-12-23) is derived
+from the black-background master so the neon glow keeps its dark ground at
+small exe-icon sizes; regenerating from the transparent icon.png here
+would change that. Prefer updating the pack's .ico directly.
 """
 from pathlib import Path
 
